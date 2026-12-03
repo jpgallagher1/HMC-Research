@@ -99,10 +99,12 @@ for rr, (base, desc) in runs.items():
 
         ax = axes[cc]
         ax.scatter(x1, yy, s=3, alpha=0.3, color=COLOR[meth], rasterized=True)
-        cs = ax.contour(Xg, Yx, R2, levels=lv_x, colors="0.2", linewidths=1.2)
+        cs = ax.contour(Xg, Yx, R2, levels=lv_x, colors="0.1", linewidths=1.8)
         # labels on the top lip of each level set (x_1 = 0, y = kσ); the neck is too narrow for text
-        ax.clabel(cs, fmt={l: rf"{np.sqrt(l):g}$\sigma$" for l in lv_x}, fontsize=14,
-                  manual=[(0.0, np.sqrt(l) * SIGMA) for l in lv_x])
+        texts = ax.clabel(cs, fmt={l: rf"{np.sqrt(l):g}$\sigma$" for l in lv_x}, fontsize=14, inline=False,
+                          manual=[(0.0, np.sqrt(l) * SIGMA) for l in lv_x])
+        for text in texts:          # readable over dense samples
+            text.set_bbox(dict(facecolor="white", edgecolor="none", alpha=0.8, pad=1))
         ax.set_xlim(-xmax, xmax)
         ax.set_ylim(ymin, ymax)
         ax.set_xlabel(r"$x_1$")

@@ -119,8 +119,9 @@ def plot_runtime_ratio_heatmap(base, methods, baseline='LF', T=3.0, length=10_00
                              norm=norm, fs=fs, title=labels.get(method, method), seconds=seconds)
         if ppt:
             ax.tick_params(labelsize=14)      # axis tick numbers
-        if ax is not axes[0, 0]:            # tau labels on the left panel only
+        if ax is not axes[0, 0]:            # tau label and tick labels on the left panel only (rows align)
             ax.set_ylabel("")
+            ax.tick_params(left=False, labelleft=False)
         if method == baseline:
             ax.set_xticks([])
             ax.set_xlabel("")
