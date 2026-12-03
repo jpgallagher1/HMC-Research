@@ -141,7 +141,7 @@ np.savez(
 fs = {'fontsize': 16} if args.ppt else {}     # title, axis labels and legend size for slides
 
 plot_metrics = {'w1': (hmc_w1_metrics, 'accepted states'),
-                'w1_retained': (hmc_w1_retained_metrics, 'all retained states')}
+                'w1_retained': (hmc_w1_retained_metrics, '')}# do not print this. 
 
 for metric_name, (metric_data, states) in [(args.metric, plot_metrics[args.metric])]:
     for j in [taus.index(args.tau)]:
