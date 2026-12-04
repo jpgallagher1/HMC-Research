@@ -21,20 +21,20 @@ class Hamiltonian(NamedTuple):
         U(q) = -log π(q)
         K(p) = 0.5 *  p.T@ M^{-1}@ p
     """
-    potential: Callable[[jnp.ndarray], float] # U(q)
-    kinetic: Callable[[jnp.ndarray], float] # K(p)
+    UU: Callable[[jnp.ndarray], float] # U(q)
+    KK: Callable[[jnp.ndarray], float] # K(p)
 
     def energy(self, qp:QP) -> float:
         """total energy H(q,p) = U(q) + K(p)"""
-        return self.potential(qp.q) + self.kinetic(qp.p)
+        return self.UU(qp.q) + self.KK(qp.p)
     
     def grad_q(self, qp:QP) -> jnp.ndarray:
         """∂H/∂q = ∂U/∂q"""
-        return jax.grad(self.potential)(qp.q)
+        return jax.grad(self.UU)(qp.q)
     
     def grad_p(self, qp:QP) ->jnp.ndarray:
         """∂H/∂p = ∂K/∂p"""
-        return jax.grad(self.kinetic)(qp.p)
+        return jax.grad(self.KK)(qp.p)
     
     def grad(self, qp:QP) -> QP:
         """Full gradient as QP structure"""

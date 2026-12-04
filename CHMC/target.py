@@ -49,12 +49,42 @@ def gen_2D_perturb_vals(x):
 def max_τ(target_mat):
     return 2/jnp.sqrt(jnp.max(jnp.linalg.eigvals(target_mat)))
 
-def banana(q, a=1, b=100): 
-    """Rosebrock function aka banana"""
+def log_banana(qq, x0=3., y0=3., bb=3., rho=0.9):
+    """
+    self derived banana function
+    """
+    assert qq.shape == (2,), 'q must be 2 dim'
+    xx, yy = qq
+    out = -(xx-x0/rho)**2 - 3*((yy-y0)-(xx-x0)**2)**2
+    return out
+
+
+def bad_banana(q, a=1.15, b=0.5): 
+    """
+    maybe not this Rosebrock function aka banana...
+
+    use this instead: 
+    https://arxiv.org/pdf/1706.01435
+    
+    """
     assert q.shape == (2,), 'q must be 2 dim'
     q1, q2 = q[0], q[1]
     log_density = -((a - q1)**2 + b * (q2 - q1**2)**2)
     return jnp.exp(log_density)
+
+def log_bad_banana(qq, aa=1.15, bb=0.5, rho= 0.9):
+    """
+    use this instead: 
+        https://arxiv.org/pdf/1706.01435
+    eq. 35 pp. 23
+    """
+    assert qq.shape == (2,), 'q must be 2 dim'
+    xx, yy = qq[0], qq[1]
+    out = -((1/(2*(1-rho**2)))*
+            (xx**2/aa**2+aa**2(yy-bb*xx**2/aa**2-bb*aa**2))**2
+            -2*rho*(yy-bb*xx**2/aa**2-bb*aa**2))
+    return out
+
 
 def himmelblau(q):
     assert q.shape == (2,), 'q must be 2 dim'
