@@ -49,13 +49,14 @@ def gen_2D_perturb_vals(x):
 def max_τ(target_mat):
     return 2/jnp.sqrt(jnp.max(jnp.linalg.eigvals(target_mat)))
 
-def log_banana(qq, x0=3., y0=3., bb=3., rho=0.9):
+def log_banana(qq, x0=3., y0=3., rho=0.9):
     """
     self derived banana function
     """
     assert qq.shape == (2,), 'q must be 2 dim'
     xx, yy = qq
-    out = -(xx-x0/rho)**2 - 3*((yy-y0)-(xx-x0)**2)**2
+    # mode at (x0, y0): first term needs xx = x0; then (y0 - d**2 - yy) + d**2 = y0 - yy, d = x0 - x0*rho
+    out = -(xx-x0)**2 -(((y0-(x0-x0*rho)**2)-yy)+(xx-x0*rho)**2)**2
     return out
 
 
@@ -81,7 +82,7 @@ def log_bad_banana(qq, aa=1.15, bb=0.5, rho= 0.9):
     assert qq.shape == (2,), 'q must be 2 dim'
     xx, yy = qq[0], qq[1]
     out = -((1/(2*(1-rho**2)))*
-            (xx**2/aa**2+aa**2(yy-bb*xx**2/aa**2-bb*aa**2))**2
+            (xx**2/aa**2+aa**2*(yy-bb*xx**2/aa**2-bb*aa**2))**2
             -2*rho*(yy-bb*xx**2/aa**2-bb*aa**2))
     return out
 

@@ -154,6 +154,31 @@ def test_ode_refinement_at_initial_center():
         assert abs(float(jax.jit(coarse)(center)-jax.jit(fine)(center))) < .02
 
 
+def test_verlet_matches_tsit5_with_second_order_convergence():
+    with jax.enable_x64(True):
+        reference, _, center = build_model(ode_dt=.005)
+        ref = float(jax.jit(reference)(center))
+        errors = []
+        for dt in (.1, .05):
+            verlet, predict, _ = build_model(ode_dt=dt, ode_solver='verlet')
+            errors.append(abs(float(jax.jit(verlet)(center)) - ref))
+        assert errors[1] < .02
+        assert 3 < errors[0]/errors[1] < 5   # halving h cuts the error ~4x
+        prey, predator = predict(center)
+        assert prey.shape == predator.shape == (21,)
+
+
+def test_verlet_gradient_against_finite_differences():
+    with jax.enable_x64(True):
+        posterior, _, center = build_model(ode_dt=.05, ode_solver='verlet')
+        fn, derivative = jax.jit(posterior), jax.jit(jax.grad(posterior))
+        gradient = derivative(center)
+        for index in range(7):
+            direction = jnp.eye(7)[index]; h = 1e-5
+            difference = float((fn(center+h*direction)-fn(center-h*direction))/(2*h))
+            assert float(gradient[index]) == pytest.approx(difference, rel=2e-4, abs=2e-3)
+
+
 def test_comparison_reports_correct_speedup_and_repeats(tmp_path):
     for method, seconds in [('HMC', .4), ('AA', .2)]:
         directory = tmp_path/method; directory.mkdir()

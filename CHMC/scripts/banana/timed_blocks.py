@@ -21,7 +21,7 @@ import jax.scipy as jsp
 import numpy as np
 
 from datatypes import QP, gen_configs
-from hamiltonian import Hamiltonian
+from hamiltonian import Hamiltonian, logpdf_hamiltonian
 from target import log_banana
 from sampler import gen_chmc_kernel, gen_hmc_kernel
 
@@ -80,17 +80,18 @@ def UU(qq):
 def KK(pp):
     return 0.5*pp**2
 
-HH = Hamiltonian(KK=KK, UU=UU)              # identity mass matrix
+# HH = Hamiltonian(KK=KK, UU=UU) 
+
+H = logpdf_hamiltonian(log_banana, None)   # U = -log_banana (logpdf_hamiltonian negates); identity mass matrix
 lens = np.arange(block_size, num_samples + 1, block_size)
-q_center = jnp.array([3.3,3.])        # mode of the radius
-q_sd = 1/jnp.sqrt((p - 1)*q_center**(p - 2) + (d - 1)/q_center**2)   # Laplace: 1/√U''(mode), U''(mode) = p(d-1)^{(p-2)/p}
+q_center = jnp.array([3., 3.])   # mode of log_banana: (x0, y0)
+q_sd = 1.
 
 print(f'JAX devices: {jax.devices()}')
-print(f'p: {p}, d: {d}, block_size: {block_size}')
 
 base.mkdir(parents=True, exist_ok=True)
 parameters = dict(
-    schema=2, target='pchi', p=p, d=d, dim=1, init='laplace',   # q0 ~ N(mode, 1/U''(mode))
+    target='banana', dim=2, init='normal',   # q0 ~ N(mode, q_sd^2 I)
     methods=methods, integrators=integrators, taus=taus, Ts=Ts,
     block_size=block_size, num_samples=num_samples, match_time_to=match_time_to,
     extend_methods=extend_methods, seed=seed, tol=tol, max_iter=max_iter,
@@ -136,8 +137,7 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
                     key = jr.fold_in(key, index)
                 key, init_key = jr.split(key)
                 z = jr.normal(init_key, shape=(2,), dtype=jnp.float64)
-                qp0 = QP(jnp.array([q_center + q_sd*z[0], z[1]]))   # q ~ N(mode, 1/U''(mode)); p redrawn by the kernel
-                assert float(qp0.q[0]) > 0, 'centered start must have q > 0'
+                qp0 = QP(jnp.concatenate([q_center + q_sd*z, jnp.zeros(2)]))   # x = [q, p], q ~ N(mode, q_sd^2 I); p redrawn by the kernel
                 init = [qp0, jnp.float64(0), jnp.asarray(False)]
                 elapsed = 0.0
                 start_block = 0

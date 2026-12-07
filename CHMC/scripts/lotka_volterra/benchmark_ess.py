@@ -149,6 +149,8 @@ def run(args):
     root = args.output.resolve(); root.mkdir(parents=True, exist_ok=True)
     model_settings = dict(ode_dt=args.ode_dt, notebook_priors=args.notebook_priors,
                           data_sha256=hashlib.sha256(args.data.read_bytes()).hexdigest())
+    if args.ode_solver != 'tsit5':  # omitted for tsit5 so older output dirs still resume
+        model_settings['ode_solver'] = args.ode_solver
     manifest = dict(schema=1, model=model_settings, dtype=args.dtype, chains=args.chains,
                     warmup=args.warmup, draws=args.draws, repeats=args.repeats, seed=args.seed,
                     init_scale=args.init_scale, chunk=args.chunk, probe=args.probe, rhat_limit=args.rhat_limit, min_ess=args.min_ess,
@@ -160,7 +162,7 @@ def run(args):
     if manifest_path.exists() and json.loads(manifest_path.read_text()) != manifest:
         raise ValueError('Output manifest differs; use a new output directory')
     atomic_json(manifest_path, manifest)
-    posterior, _, center = build_model(args.data, args.ode_dt, args.notebook_priors)
+    posterior, _, center = build_model(args.data, args.ode_dt, args.notebook_priors, args.ode_solver)
     H = logpdf_hamiltonian(posterior, None)
     dtype = jnp.float64 if args.dtype=='float64' else jnp.float32
     center = center.astype(dtype)
@@ -270,6 +272,8 @@ def parser():
     p.add_argument('--max-iter', type=int, default=30)
     p.add_argument('--beta', type=float, default=.95)
     p.add_argument('--ode-dt', type=float, default=.02)
+    p.add_argument('--ode-solver', choices=['tsit5','verlet'], default='tsit5',
+                   help='verlet: log-space Stormer-Verlet splitting (step <= ode-dt)')
     p.add_argument('--dtype', choices=['float32','float64'], default='float32')
     p.add_argument('--notebook-priors', action='store_true')
     p.add_argument('--chains', type=int, default=4)
