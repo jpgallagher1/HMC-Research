@@ -24,4 +24,4 @@ T=4.0
 OUTPUT=/scratch/johngallagher/pchi_p${P}_d${D}_tau${TAU}_blocks
 
 python -u ${SCRIPT_DIR}/timed_blocks_pchi_plots.py --p ${P} --d ${D} --tau ${TAU} --T ${T} \
-    --metric w1_retained --xaxis time --scale loglog --output ${OUTPUT}
+    --metric w1_retained --xaxis time --scale loglog --output ${OUTPUT} --ppt 1
