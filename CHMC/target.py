@@ -5,7 +5,7 @@ Description:
 
 Author: John Gallagher
 Created: 2026-02-16
-Last Modified: 2026-06-22
+Last Modified: 2026-12-07
 Version: 0.1
 """
 import jax.numpy as jnp

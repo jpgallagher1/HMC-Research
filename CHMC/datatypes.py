@@ -5,7 +5,7 @@ Description:
 
 Author: John Gallagher
 Created: 2026-02-16
-Last Modified: 2026-02-16
+Last Modified: 2026-10-26
 Version: 0.1
 
 All modules import from here to ensure type consistency and avoid indexing bugs.

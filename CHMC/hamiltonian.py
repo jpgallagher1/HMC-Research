@@ -5,7 +5,7 @@ Description:
 
 Author: John Gallagher
 Created: 2026-02-16
-Last Modified: 2026-02-16
+Last Modified: 2026-12-04
 Version: 0.1
 """
 from typing import NamedTuple, Callable
