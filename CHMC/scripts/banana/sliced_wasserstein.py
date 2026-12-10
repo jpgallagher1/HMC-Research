@@ -2,7 +2,7 @@
 # Sliced Wasserstein error for banana (banana/timed_blocks.py output): compute only.
 # One sliced W_p value per (method, tau, T, run, chain length), computed in parallel over chains and
 # saved to OUTPUT/sw_data/METHOD/tau_*/T_*/run_*.npz after every length, so an interrupted job
-# resumes where it stopped. Plots are made from sw_data by timed_blocks_funnel_plots.py.
+# resumes where it stopped. Plots are made from sw_data by banana/plotting.py.
 # Sliced W_p follows the p-Gauss scripts: 10_000 exact target samples, 1000 projections, p = 1, fixed seed.
 
 import os

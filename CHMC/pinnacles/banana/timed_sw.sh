@@ -13,9 +13,10 @@
 # to 100_000 samples, in parallel over chains using all the cores requested above (--cpus-per-task).
 # Each (method, tau, T, run) result is saved to ${OUTPUT}/sw_data/ after every length, so a
 # job that runs out of time resumes where it stopped when resubmitted.
-# Run after timed_blocks.sh has finished (there is no banana plots script yet):
+# Run after timed_blocks.sh has finished, and plot afterwards with plotting.sh:
 #   JOB=$(sbatch --parsable CHMC/pinnacles/banana/timed_blocks.sh)
-#   sbatch --dependency=afterok:${JOB} CHMC/pinnacles/banana/timed_sw.sh
+#   JOB=$(sbatch --parsable --dependency=afterok:${JOB} CHMC/pinnacles/banana/timed_sw.sh)
+#   sbatch --dependency=afterok:${JOB} CHMC/pinnacles/banana/plotting.sh
 # Rough cost: 1000 chains (4 methods x 5 taus x 5 Ts x 10 runs). AA and Newton stop at 10k samples
 # (~25 s each); LF and FPI are extended to AA's wall time and evaluated up to 100k (~140 s each).
 # About 13-22 core-hours, so ~1-1.5 h wall time on 16 cores (up to ~3 h if the 10k reference set
