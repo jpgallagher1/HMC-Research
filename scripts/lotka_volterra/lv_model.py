@@ -7,7 +7,7 @@ from jax.scipy.stats import norm
 from diffrax import diffeqsolve, ODETerm, SaveAt, Tsit5
 
 PARAMETERS = ('alpha', 'beta', 'gamma', 'delta', 'hare0', 'lynx0', 'sigma')
-DEFAULT_DATA = Path(__file__).resolve().parents[3] / 'hudson-bay-lynx-hare.csv'
+DEFAULT_DATA = Path(__file__).resolve().parents[2] / 'data' / 'hudson-bay-lynx-hare.csv'
 
 
 def load_data(path=DEFAULT_DATA):

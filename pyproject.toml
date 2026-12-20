@@ -4,13 +4,19 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chmc"
-version = "3.0.0"
+version = "0.3.0"
+description = "Matrix-free Hamiltonian and Conservative Hamiltonian Monte Carlo in JAX"
+readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["jax", "numpy", "scipy"]
 
 [project.optional-dependencies]
 ode = ["diffrax"]
+bench = ["numpyro", "matplotlib"]
+dev = ["pytest"]
 
-[tool.setuptools]
-packages = ["chmc", "chmc.scripts", "chmc.scripts.lotka_volterra"]
-package-dir = {chmc = "CHMC"}
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

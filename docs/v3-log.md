@@ -113,3 +113,19 @@ grid. User changed reject_unconverged to True by default, chose the positive
 p-chi radius and requested active script migration with historical scripts
 pinned to c94e502. Holding nonidentity stopping units and rejection momentum for
 discussion. The initial public contract above records the pre-discussion design.
+
+### Revised packaging
+
+During execution the live plan changed to reference docs/packaging_plan.md.
+User explicitly approved the src layout and Git moves after initial automatic
+review blocked the combined migration. Preserve the user's two plan files as
+working-tree edits. Reinstalled chmc 0.3.0 and verified the import from /private/tmp.
+Compared all four original fixtures and both now-ignored sandbox notebooks
+byte for byte against c94e502. The new fixture is tests/data/aa_jaxopt_step.npy.
+All paths below follow the packaging plan, including tests/test_v3.py.
+Add verification for package isolation, exports, array metrics, sliced W1
+prefixes, data lookup and job entry points. Historical scripts remain pinned.
+
+User kept legacy diagnostic momentum (forward on acceptance, refreshed on
+rejection). They left the default common nonidentity AVF norm open. Require
+an explicit selection in this case. Identity mass needs no selection.

@@ -6,10 +6,10 @@ __pycache__/
 *.gitattributes
 
 CHMC_FALL_2025/*
-CHMC/scripts/compute_heatmaps/neals_results/*
-CHMC/scratch.ipynb
-CHMC/Sandbox/*
-CHMC/pinnacles/neals/tasks.txt
+scripts/compute_heatmaps/neals_results/*
+scratch.ipynb
+sandbox/*
+pinnacles/neals/tasks.txt
 
 plots/*
 
@@ -22,3 +22,8 @@ docs/superpowers/
 
 file_tree_*.txt
 results/*
+
+build/
+dist/
+*.egg-info/
+src/*.egg-info/

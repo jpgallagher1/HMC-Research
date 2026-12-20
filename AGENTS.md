@@ -1,6 +1,7 @@
 # Working in HMC-Online
 
-Read CLAUDE.md, the applicable notes it names and docs/v3plan.md before core
+Read CLAUDE.md, the applicable notes under docs/, docs/packaging_plan.md and
+docs/v3plan.md before core
 changes. Preserve the existing research and experiment instructions. The plan is
 authoritative for the v3 API, style, mathematics and verification. Legacy QP,
 imports and energy signs in CLAUDE.md describe the pre-v3 code. Keep v3.1 deferred.

@@ -26,6 +26,6 @@ result = method.run(predictor)
 residual = jnp.linalg.norm(fixed_point(result.params) - result.params)
 print(result.params, result.state.iter_num, residual)
 assert residual < 1e-14
-path = Path("CHMC/tests/data/anderson_avf.npy")
+path = Path("tests/data/aa_jaxopt_step.npy")
 with path.open("xb") as stream:
     np.save(stream, np.asarray(result.params))
