@@ -1,0 +1,10 @@
+# The primary thread is the lead architect. Ultra combines maximum reasoning
+# with automatic delegation. Use a trusted checkout and a current model catalog.
+model = "gpt-6.3-astra"
+model_reasoning_effort = "ultra"
+
+[agents]
+# The documented legacy alias also works with Codex CLI 0.146.
+# Spawned threads exclude the primary, so this permits four agents total.
+max_threads = 3
+max_depth = 1
