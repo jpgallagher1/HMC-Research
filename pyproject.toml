@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chmc"
+version = "3.0.0"
+requires-python = ">=3.10"
+dependencies = ["jax", "numpy", "scipy"]
+
+[project.optional-dependencies]
+ode = ["diffrax"]
+
+[tool.setuptools]
+packages = ["chmc", "chmc.scripts", "chmc.scripts.lotka_volterra"]
+package-dir = {chmc = "CHMC"}

@@ -96,3 +96,12 @@ defect. A tolerance alone cannot bound energy uniformly over forces and masses.
 RK4 and Tsit5 have distinct truncation errors. Compare to a refined reference.
 The nominal eightfold reduction applies to one dense cubic factorization at half
 dimension. Two factors, HVP costs and workspace determine actual performance.
+
+### Package and baseline
+
+Installed editable chmc with --no-build-isolation --no-deps --no-index into
+HMC-Research. Verified import resolution outside the checkout. The standalone
+docs/baselines/capture_anderson.py uses the exact cubic average for a quartic,
+jaxopt 0.8.3 in float64 and exclusive file creation. It converged in 17 iterations
+with residual 4.44e-16. All four pre-v3 blobs are unchanged. The capture script
+is provenance only and has no role in installation or testing.
