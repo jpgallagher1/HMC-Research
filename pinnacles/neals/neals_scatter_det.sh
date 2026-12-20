@@ -19,5 +19,5 @@ conda activate HMC-Research
 
 for RUN in 0 1 2; do
     echo "run $RUN"
-    python -u /home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26/funnel_scatter_det.py --run "$RUN"
+    python -u /home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26/funnel_scatter_det.py --run "$RUN"
 done

@@ -15,9 +15,9 @@
 # Each (method, tau, T, run) result is saved to ${OUTPUT}/sw_data/ after every length, so a
 # job that runs out of time resumes where it stopped when resubmitted.
 # Run after neals_funnel_blocks.sh has finished, and plot afterwards with neals_funnel_plots.sh:
-#   JOB=$(sbatch --parsable CHMC/pinnacles/neals/neals_funnel_blocks.sh)
-#   JOB=$(sbatch --parsable --dependency=afterok:${JOB} CHMC/pinnacles/neals/neals_funnel_sw.sh)
-#   sbatch --dependency=afterok:${JOB} CHMC/pinnacles/neals/neals_funnel_plots.sh
+#   JOB=$(sbatch --parsable pinnacles/neals/neals_funnel_blocks.sh)
+#   JOB=$(sbatch --parsable --dependency=afterok:${JOB} pinnacles/neals/neals_funnel_sw.sh)
+#   sbatch --dependency=afterok:${JOB} pinnacles/neals/neals_funnel_plots.sh
 # Rough cost: about 14 core-hours at 1000 projections, so about 14 h / cores of wall time;
 # memory is up to ~3.5 GB per core on the longest chains.
 
@@ -25,7 +25,7 @@ cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26
 OUTPUT=/scratch/johngallagher/neals_funnel_blocks
 
 python -u ${SCRIPT_DIR}/timed_blocks_funnel_sw.py --output ${OUTPUT} --workers ${SLURM_CPUS_PER_TASK}

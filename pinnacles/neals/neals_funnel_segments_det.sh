@@ -14,14 +14,14 @@
 # Reads only the block files, so it can run any time after (or during) neals_funnel_blocks_det.sh.
 # Table goes to this job's .out file; CSV to ${OUTPUT}/segment_diagnostics.csv (overwritten).
 # Serial; a few minutes for ~1M saved samples at SEGMENT=1000.
-#   sbatch CHMC/pinnacles/neals/neals_funnel_segments_det.sh
-#   sbatch --export=ALL,SEGMENT=500 CHMC/pinnacles/neals/neals_funnel_segments_det.sh
+#   sbatch pinnacles/neals/neals_funnel_segments_det.sh
+#   sbatch --export=ALL,SEGMENT=500 pinnacles/neals/neals_funnel_segments_det.sh
 
 cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26
 OUTPUT=/scratch/johngallagher/neals_funnel_det_samekeys_tau0.125_T3
 SEGMENT=${SEGMENT:-1000}
 

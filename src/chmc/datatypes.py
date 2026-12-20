@@ -15,7 +15,7 @@ class PhaseState(NamedTuple):
     @property
     def dim(self) -> int:
         """Return the dimension of position space."""
-        return self.pos.shape[-1]
+        return self.mom.shape[-1]
 
 
 class SolveInfo(NamedTuple):

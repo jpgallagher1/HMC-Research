@@ -13,8 +13,16 @@ sys.path.insert(0, str(HERE))
 import benchmark_ess as bench
 from ess_diagnostics import diagnose, efficiency
 from lv_model import build_model, load_data, DEFAULT_DATA
-from datatypes import QP, IntegratorConfig
-from integrator import gen_AVF_AA_T, gen_leapfrog
+from chmc import (
+    PhaseState,
+    SeparableSystem,
+    Target,
+    build_integrator,
+    build_kernel,
+    config_for,
+    init_chain,
+)
+from chmc.target import gaussian
 
 
 def test_ess_distinguishes_independence_from_autocorrelation():
@@ -60,41 +68,51 @@ def test_timing_objective_includes_requested_costs():
 
 @pytest.mark.parametrize('dtype', [jnp.float32, jnp.float64])
 def test_aa_matches_exact_quadratic_avf_step(dtype):
-    with jax.enable_x64(dtype==jnp.float64):
-        initial = QP(jnp.array([.7, -.2, .3, .8], dtype=dtype))
-        H = lambda qp: .5*jnp.sum(qp.x**2)
-        config = IntegratorConfig(τ=.1, T=.1, N=1, integrator='AA', AA_m=2,
-                                  n_pts=2, max_iter=30, tol=1e-6)
-        result = jax.jit(gen_AVF_AA_T(jax.grad(H), config))(initial)
-        J = np.block([[np.zeros((2,2)),np.eye(2)],[-np.eye(2),np.zeros((2,2))]])
-        exact = np.linalg.solve(np.eye(4)-.05*J, (np.eye(4)+.05*J)@np.asarray(initial.x))
-        np.testing.assert_allclose(result.x, exact, atol=2e-6)
-        assert abs(float(H(result)-H(initial))) < 2e-6
+    with jax.enable_x64(dtype == jnp.float64):
+        initial = PhaseState(
+            jnp.array([0.7, -0.2], dtype=dtype),
+            jnp.array([0.3, 0.8], dtype=dtype),
+        )
+        system = SeparableSystem.from_target(gaussian(dim=2))
+        config = config_for('AA', tau=0.1, horizon=0.1, n_steps=1,
+                            aa_hist=2, n_pts=2, max_iter=30, tol=1e-6)
+        result, info = jax.jit(build_integrator(system, config))(initial)
+        assert bool(info.all_converged)
+        J = np.block([[np.zeros((2, 2)), np.eye(2)], [-np.eye(2), np.zeros((2, 2))]])
+        init_vec = np.asarray(jnp.concatenate(initial))
+        exact = np.linalg.solve(np.eye(4) - 0.05 * J, (np.eye(4) + 0.05 * J) @ init_vec)
+        np.testing.assert_allclose(jnp.concatenate(result), exact, atol=2e-6)
+        assert abs(float(system.energy(result) - system.energy(initial))) < 2e-6
 
 
-@pytest.mark.parametrize('method', ['HMC', 'AA'])
+@pytest.mark.parametrize('method', ['LF', 'AA'])
 def test_kernel_uses_distinct_momentum_and_acceptance_keys(method):
-    H = lambda qp: .5*jnp.sum(qp.x**2)
-    config = IntegratorConfig(.2, .2, 1, integrator='AA', AA_m=2, n_pts=2, max_iter=20, tol=1e-5)
-    initial = QP(jnp.array([.5, -.1, 0., 0.], dtype=jnp.float32))
-    key = jr.PRNGKey(12); pk, ak = jr.split(key)
-    qp0 = QP.from_qp(initial.q, jr.normal(pk, initial.q.shape, dtype=initial.x.dtype))
-    integrator = gen_AVF_AA_T(jax.grad(H), config) if method=='AA' else gen_leapfrog(jax.grad(H), config)
-    proposed = integrator(qp0)
-    delta = H(qp0)-H(proposed)
-    accept = bool(jnp.log(jr.uniform(ak)) <= jnp.minimum(0., delta))
-    state, (_, actual_delta, actual_accept, finite) = jax.jit(bench.make_kernel(H, config, method))(initial, key)
-    assert bool(actual_accept)==accept and bool(finite)
-    np.testing.assert_allclose(actual_delta, delta, atol=1e-6)
-    np.testing.assert_allclose(state.x, proposed.x if accept else qp0.x, atol=1e-6)
+    system = SeparableSystem.from_target(gaussian(dim=2))
+    config = config_for(method, tau=0.2, horizon=0.2, n_steps=1,
+                        aa_hist=2, n_pts=2, max_iter=20, tol=1e-5)
+    initial = init_chain(system, jnp.array([0.5, -0.1], dtype=jnp.float32))
+    key = jr.key(12)
+    ak, pk = jr.split(key)
+    start = PhaseState(initial.state.pos, jr.normal(pk, initial.state.pos.shape, dtype=jnp.float32))
+    proposed, _ = build_integrator(system, config)(start)
+    delta_h = system.energy(proposed) - system.energy(start)
+    accept = bool(jnp.log(jr.uniform(ak, dtype=jnp.float32)) <= jnp.minimum(0.0, -delta_h))
+    carry, record = jax.jit(build_kernel(system, config))(initial, key)
+    assert bool(record.accepted) == accept and bool(record.finite)
+    np.testing.assert_allclose(record.delta_h, delta_h, atol=1e-6)
+    expected = proposed if accept else start
+    np.testing.assert_allclose(carry.state.pos, expected.pos, atol=1e-6)
+    np.testing.assert_allclose(carry.state.mom, expected.mom, atol=1e-6)
 
 
 def test_nonfinite_proposal_is_rejected():
-    H = lambda qp: jnp.where(jnp.all(jnp.abs(qp.q)<1), .5*jnp.sum(qp.x**2), jnp.nan)
-    initial = QP(jnp.array([.5, 0.], dtype=jnp.float32))
-    state, (_, delta, accepted, finite) = jax.jit(bench.make_kernel(H, IntegratorConfig(10.,10.,1), 'HMC'))(initial,jr.PRNGKey(1))
-    assert not bool(accepted) and not bool(finite)
-    np.testing.assert_array_equal(state.q, initial.q)
+    target = Target(1, lambda pos: jnp.where(jnp.all(jnp.abs(pos) < 1), -0.5 * jnp.sum(pos**2), jnp.nan))
+    system = SeparableSystem.from_target(target)
+    initial = init_chain(system, jnp.array([0.5], dtype=jnp.float32))
+    config = config_for('LF', tau=10.0, horizon=10.0, n_steps=1)
+    carry, record = jax.jit(build_kernel(system, config))(initial, jr.key(1))
+    assert not bool(record.accepted) and not bool(record.finite)
+    np.testing.assert_array_equal(carry.state.pos, initial.state.pos)
 
 
 def test_grid_preserves_actual_T_equals_N_tau():

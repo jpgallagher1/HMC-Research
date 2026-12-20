@@ -6,8 +6,8 @@ parameters. It also reports tail ESS, folded rank-normalized split R-hat,
 physical-parameter means/standard deviations, acceptance and nonfinite proposals.
 
 ```sh
-conda run -n HMC-Research python -m pytest CHMC/scripts/lotka_volterra/benchmark_tests -q
-conda run -n HMC-Research python CHMC/scripts/lotka_volterra/benchmark_ess.py \
+conda run -n HMC-Research python -m pytest scripts/lotka_volterra/benchmark_tests -q
+conda run -n HMC-Research python scripts/lotka_volterra/benchmark_ess.py \
   --preset smoke --chains 2 --output /tmp/lv_ess_smoke
 ```
 
@@ -21,7 +21,7 @@ are 10 HMC and 10 AA configurations; AA starts at history 2, two quadrature node
 and tolerance 1e-3. The model uses float32 and fixed ODE steps of 0.02.
 
 ```sh
-conda run -n HMC-Research python CHMC/scripts/lotka_volterra/benchmark_ess.py \
+conda run -n HMC-Research python scripts/lotka_volterra/benchmark_ess.py \
   --preset screen --taus .005 .01 .02 .04 .08 --times .5 1 \
   --chains 2 --probe --output /tmp/lv_ess_screen
 ```
@@ -36,7 +36,7 @@ not included in sampling time or an ESS denominator.
 For shortlisted AA step sizes and lengths, screen solver choices separately:
 
 ```sh
-conda run -n HMC-Research python CHMC/scripts/lotka_volterra/benchmark_ess.py \
+conda run -n HMC-Research python scripts/lotka_volterra/benchmark_ess.py \
   --preset screen --methods AA --taus .02 .04 --times .5 \
   --histories 2 4 --nodes 2 4 --tols .001 .01 --probe \
   --chains 2 --output /tmp/lv_ess_solver_screen
@@ -53,7 +53,7 @@ warmup to reach the posterior. All options below are examples, not selected
 winners. Use different output directories for different draw counts or models.
 
 ```sh
-conda run -n HMC-Research python CHMC/scripts/lotka_volterra/benchmark_ess.py \
+conda run -n HMC-Research python scripts/lotka_volterra/benchmark_ess.py \
   --preset ess --methods HMC AA --taus .01 .02 .04 --times .5 1 \
   --chains 4 --warmup 500 --draws 1000 --repeats 2 \
   --output /tmp/lv_ess_finalists
@@ -123,5 +123,5 @@ Lotka–Volterra gradient with finite differences and check ODE refinement at th
 initial center. This is separate from the repository's older incompatible
 QP-constructor tests.
 
-Dependencies: the existing HMC-Research environment needs JAX, JAXopt, Diffrax,
-NumPy, SciPy, NumPyro and pytest. No ArviZ installation is required.
+Dependencies: the existing HMC-Research environment needs JAX, Diffrax,
+NumPy, SciPy, NumPyro and pytest (core `chmc` no longer uses `jaxopt`). No ArviZ installation is required.

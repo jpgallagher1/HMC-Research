@@ -2,8 +2,8 @@ Edit the **Configuration** section at the top of `timed_blocks.py`, then run
 from the repository root in `HMC-Research`:
 
 ```sh
-python CHMC/scripts/NCC_SIAM_26/timed_blocks.py
-python CHMC/scripts/NCC_SIAM_26/timed_blocks_plots.py
+python scripts/NCC_SIAM_26/timed_blocks.py
+python scripts/NCC_SIAM_26/timed_blocks_plots.py
 ```
 
 The sampling script follows the existing sweep/notebook layout: configuration,
@@ -15,12 +15,11 @@ a separate script, with arrays indexed as `(tau, T, length, run)` as in the
 p-chi notebook.
 
 Defaults are 200 consecutive transitions per block, 10,000 per chain, 10 runs,
-methods LF/AA/N_K/FPI, taus `[0.0625, 0.1, 0.125]`, and Ts `[1, 3, 5]`.
-The precision is `[[1, rho], [rho, 1]]`, where `rho=511/513` and kappa=512.
-The reference covariance is its inverse; momentum mass is identity.
+methods LF/AA/Newt/FPI, taus `[0.0625, 0.1, 0.125, 0.25, 0.5]`, and Ts `[1, 2, 3, 4, 5]`.
+The covariance is `[[1, rho], [rho, 1]]`, where `rho=255/257` and kappa=256.
+The precision is its inverse; momentum mass is identity.
 `max_iter` sets the Newton cap K and the AA/FPI cap; `m` is AA history size.
-The integrators and stopping criteria are the ones used in the supplied
-p-chi samplers. `gen_configs` rounds N=T/tau; actual T=N*tau is saved per block.
+`build_configs` rounds `n_steps=round(horizon/tau)`; actual `horizon=n_steps*tau` is saved per block.
 
 Each `METHOD/tau_*/T_*/run_*/block_*.npz` saves only the new block:
 `q`, `p`, `deltaHs`, `accepted`, `runtime`, `start`, `stop`,
@@ -46,9 +45,9 @@ by summing saved block durations; the sampling code saves only block time.
 Optional overrides support short runs without editing the configuration:
 
 ```sh
-python CHMC/scripts/NCC_SIAM_26/timed_blocks.py --output /tmp/cov_smoke --samples 400 --runs 1 --taus 0.05 --Ts 0.1
-python CHMC/scripts/NCC_SIAM_26/timed_blocks_plots.py --output /tmp/cov_smoke
-python -m unittest discover -s CHMC/scripts/cov/tests -v
+python scripts/NCC_SIAM_26/timed_blocks.py --output /tmp/cov_smoke --samples 400 --runs 1 --taus 0.05 --Ts 0.1
+python scripts/NCC_SIAM_26/timed_blocks_plots.py --output /tmp/cov_smoke
+python -m unittest discover -s scripts/cov/tests -v
 ```
 
 Smoke tests check restarts and saved covariance metrics. They do not establish

@@ -34,11 +34,11 @@ class TimedBlockTests(unittest.TestCase):
             metadata = json.loads((resumed / 'metadata.json').read_text())
             precision = np.asarray(metadata['precision'])
             covariance = np.asarray(metadata['covariance'])
-            np.testing.assert_allclose(precision, [[1, 511/513], [511/513, 1]])
+            np.testing.assert_allclose(covariance, [[1, 255/257], [255/257, 1]])
             np.testing.assert_allclose(precision @ covariance, np.eye(2), atol=1e-13)
-            self.assertAlmostEqual(np.linalg.cond(precision), 512)
+            self.assertAlmostEqual(np.linalg.cond(precision), 256)
 
-            for method in ['LF', 'AA', 'N_K', 'FPI']:
+            for method in ['LF', 'AA', 'Newt', 'FPI']:
                 folder = Path(method) / 'tau_0.05' / 'T_0.1' / 'run_0'
                 with np.load(resumed / folder / 'block_00000000.npz') as first:
                     previous = first['end_qp']
@@ -57,7 +57,7 @@ class TimedBlockTests(unittest.TestCase):
             subprocess.run([
                 sys.executable, str(SCRIPTS / 'timed_blocks_plots.py'), '--output', str(resumed),
             ], check=True, capture_output=True, text=True, env=environment)
-            self.assertEqual(len(list((resumed / 'plots').glob('*.png'))), 8)
+            self.assertEqual(len(list((resumed / 'plot').rglob('*.png'))), 4)
             with np.load(resumed / 'cov_metrics.npz') as metrics:
                 for method in metadata['methods']:
                     folder = resumed / method / 'tau_0.05' / 'T_0.1' / 'run_0'

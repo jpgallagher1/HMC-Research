@@ -19,7 +19,7 @@ cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26
 OUTPUT=/scratch/johngallagher/neals_funnel_det_samekeys_tau0.125_T3
 KEYS_FROM=/scratch/johngallagher/neals_funnel_blocks   # uncorrected run; same keys and starting points
 

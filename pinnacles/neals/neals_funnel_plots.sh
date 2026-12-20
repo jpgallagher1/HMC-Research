@@ -15,7 +15,7 @@ cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26
 OUTPUT=/scratch/johngallagher/neals_funnel_blocks
 
 python -u ${SCRIPT_DIR}/timed_blocks_funnel_plots.py --output ${OUTPUT} --ppt 1

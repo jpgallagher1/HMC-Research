@@ -12,15 +12,22 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1]))
+sys.path.insert(0, str(HERE))
 import jax
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
-from jaxopt import AndersonAcceleration
-from datatypes import QP, IntegratorConfig
-from integrator import gen_AVF, gen_AVF_AA_T, gen_leapfrog
-from hamiltonian import logpdf_hamiltonian
+import chmc
+from chmc import (
+    PhaseState,
+    SeparableSystem,
+    Target,
+    build_integrator,
+    build_kernel,
+    config_for,
+    init_chain,
+)
+from chmc.sampler import draw_momentum
 from lv_model import build_model, DEFAULT_DATA, PARAMETERS
 from ess_diagnostics import efficiency
 
@@ -44,48 +51,36 @@ def configurations(args):
 
 
 def make_config(spec):
-    return IntegratorConfig(τ=spec['tau'], T=spec['T'], N=spec['N'],
-                            integrator='AA' if spec['method']=='AA' else 'LF',
-                            AA_m=max(1, spec['m']), n_pts=max(1, spec['nodes']),
-                            tol=spec['tol'], max_iter=spec['max_iter'], AA_beta=spec['beta'])
+    return config_for(
+        'AA' if spec['method'] == 'AA' else 'LF',
+        tau=spec['tau'],
+        horizon=spec['T'],
+        n_steps=spec['N'],
+        aa_hist=max(1, spec['m']),
+        n_pts=max(1, spec['nodes']),
+        tol=spec['tol'],
+        max_iter=spec['max_iter'],
+        aa_beta=spec['beta'],
+    )
 
 
-def make_kernel(H, config, method):
-    """Existing numerical integrators; independent momentum and MH randomness."""
-    gradH = jax.grad(H)
-    integrator = gen_AVF_AA_T(gradH, config) if method == 'AA' else gen_leapfrog(gradH, config)
-    def kernel(qp, key):
-        momentum_key, accept_key = jr.split(key)
-        qp0 = QP.from_qp(qp.q, jr.normal(momentum_key, qp.q.shape, dtype=qp.x.dtype))
-        proposal = integrator(qp0)
-        delta = H(qp0)-H(proposal)
-        finite = jnp.all(jnp.isfinite(proposal.x)) & jnp.isfinite(delta)
-        accepted = finite & (jnp.log(jr.uniform(accept_key, dtype=qp.x.dtype)) <= jnp.minimum(0., delta))
-        state = QP(jnp.where(accepted, proposal.x, qp0.x))
-        return state, (state.q, delta, accepted, finite)
-    return kernel
-
-
-def probe(H, config, method, initial, key):
+def probe(system, config, method, initial_pos, key):
     """Untimed full trajectory: actual fixed-point residuals and iteration counts."""
-    start = QP.from_qp(initial.q, jr.normal(key, initial.q.shape, dtype=initial.x.dtype))
     if method != 'AA':
         return {}
-    avf = gen_AVF(jax.grad(H), config)
-    solver = AndersonAcceleration(lambda y, x: avf(x, y), history_size=config.AA_m,
-                                  beta=config.AA_beta, tol=config.tol, maxiter=config.max_iter)
-    def step(x, _):
-        out = solver.run(avf(x, x), x)
-        residual = jnp.linalg.norm(avf(x, out.params).x-out.params.x)
-        return out.params, (out.state.iter_num, out.state.error, residual)
-    _, (iters, errors, residuals) = jax.block_until_ready(
-        jax.jit(lambda x: jax.lax.scan(step, x, None, length=config.N))(start))
-    i, e, r = map(np.asarray, (iters, errors, residuals))
-    return dict(probe_mean_iterations=float(i.mean()), probe_cap_fraction=float((i>=config.max_iter).mean()),
-                probe_nonfinite_steps=int((~np.isfinite(r)).sum()),
-                probe_unconverged_steps=int(((r>config.tol) | ~np.isfinite(r)).sum()),
-                probe_max_residual=float(np.max(r)), probe_max_reported_error=float(np.max(e)),
-                nominal_gradient_evaluations=int(config.n_pts*(config.N+i.sum())))
+    start = PhaseState(initial_pos, draw_momentum(initial_pos, key, system.mass))
+    integrate = build_integrator(system, config._replace(debug=True))
+    _, detail = jax.block_until_ready(jax.jit(integrate)(start))
+    iters = np.asarray(detail.step_info.n_iter)
+    residuals = np.asarray(detail.step_info.resid_norm)
+    return dict(
+        probe_mean_iterations=float(iters.mean()),
+        probe_cap_fraction=float((iters >= config.max_iter).mean()),
+        probe_nonfinite_steps=int((~np.isfinite(residuals)).sum()),
+        probe_unconverged_steps=int(((residuals > config.tol) | ~np.isfinite(residuals)).sum()),
+        probe_max_residual=float(np.max(residuals)),
+        nominal_gradient_evaluations=int(config.n_pts * (config.n_steps + iters.sum())),
+    )
 
 
 def serializable(value):
@@ -151,40 +146,41 @@ def run(args):
                           data_sha256=hashlib.sha256(args.data.read_bytes()).hexdigest())
     if args.ode_solver != 'tsit5':  # omitted for tsit5 so older output dirs still resume
         model_settings['ode_solver'] = args.ode_solver
-    manifest = dict(schema=1, model=model_settings, dtype=args.dtype, chains=args.chains,
+    manifest = dict(schema=2, model=model_settings, dtype=args.dtype, chains=args.chains,
                     warmup=args.warmup, draws=args.draws, repeats=args.repeats, seed=args.seed,
                     init_scale=args.init_scale, chunk=args.chunk, probe=args.probe, rhat_limit=args.rhat_limit, min_ess=args.min_ess,
                     implementation_sha256=hashlib.sha256(b''.join(p.read_bytes() for p in
-                        [Path(__file__), HERE/'lv_model.py', HERE/'ess_diagnostics.py',
-                         HERE.parents[1]/'integrator.py', HERE.parents[1]/'datatypes.py'])).hexdigest(),
-                    package_versions={name:version(name) for name in ('jax','jaxopt','diffrax','numpy','scipy','numpyro')}, devices=[str(d) for d in jax.devices()])
+                        [Path(__file__).resolve(), HERE/'lv_model.py', HERE/'ess_diagnostics.py',
+                         *sorted(Path(chmc.__file__).resolve().parent.glob('*.py'))])).hexdigest(),
+                    package_versions={name:version(name) for name in ('jax','diffrax','numpy','scipy','numpyro')}, devices=[str(d) for d in jax.devices()])
     manifest_path = root/'manifest.json'
     if manifest_path.exists() and json.loads(manifest_path.read_text()) != manifest:
         raise ValueError('Output manifest differs; use a new output directory')
     atomic_json(manifest_path, manifest)
     posterior, _, center = build_model(args.data, args.ode_dt, args.notebook_priors, args.ode_solver)
-    H = logpdf_hamiltonian(posterior, None)
     dtype = jnp.float64 if args.dtype=='float64' else jnp.float32
     center = center.astype(dtype)
-    energy_gradient = jax.jit(lambda x: (H(x), jax.grad(H)(x)))
+    system = SeparableSystem.from_target(Target(center.size, posterior))
+    energy_gradient = jax.jit(lambda pos: (system.pot(pos), system.grad_pot(pos)))
     for spec in configurations(args):
         identity = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
         folder = root/(spec['method']+'_'+identity); folder.mkdir(exist_ok=True)
         if (folder/'result.json').exists():
             print('SKIP', folder.name, flush=True); continue
-        config = make_config(spec); kernel = make_kernel(H, config, spec['method'])
+        config = make_config(spec)
+        kernel = build_kernel(system, config)
         # One compiled transition avoids enormous nested scan compilations and allows checkpoints.
-        example = QP.from_qp(center, jnp.zeros_like(center))
+        example = init_chain(system, center)
         t0 = time.perf_counter()
-        compiled = jax.jit(kernel).lower(example, jr.PRNGKey(0)).compile()
+        compiled = jax.jit(kernel).lower(example, jr.key(0)).compile()
         compile_seconds = time.perf_counter()-t0
-        jax.block_until_ready(compiled(example, jr.PRNGKey(999)))  # untimed execution warm-up
+        jax.block_until_ready(compiled(example, jr.key(999)))  # untimed execution warm-up
         print('RUN', folder.name, spec, flush=True)
         allq, alldelta, allaccepted, allfinite = [], [], [], []
         sampling_seconds = warmup_seconds = 0.
-        first_rng = jr.fold_in(jr.fold_in(jr.PRNGKey(args.seed), 0), 0)
+        first_rng = jr.fold_in(jr.fold_in(jr.key(args.seed), 0), 0)
         first_init_key, _ = jr.split(first_rng)
-        initial = QP.from_qp(center+args.init_scale*jr.normal(first_init_key, center.shape, dtype=dtype), jnp.zeros_like(center))
+        initial_pos = center+args.init_scale*jr.normal(first_init_key, center.shape, dtype=dtype)
         for repeat in range(args.repeats):
             for chain in range(args.chains):
                 checkpoint = folder/f'chain_{repeat}_{chain}.npz'
@@ -194,13 +190,13 @@ def run(args):
                         allaccepted.append(saved['accepted']); allfinite.append(saved['finite'])
                         sampling_seconds += float(saved['sampling_seconds']); warmup_seconds += float(saved['warmup_seconds'])
                     print('  SKIP', checkpoint.name, flush=True); continue
-                rng = jr.fold_in(jr.fold_in(jr.PRNGKey(args.seed), repeat), chain)
+                rng = jr.fold_in(jr.fold_in(jr.key(args.seed), repeat), chain)
                 init_key, run_key = jr.split(rng)
                 q = center+args.init_scale*jr.normal(init_key, center.shape, dtype=dtype)
-                state = QP.from_qp(q, jnp.zeros_like(q))
-                energy, gradient = jax.block_until_ready(energy_gradient(state))
-                if not np.isfinite(energy) or not np.all(np.isfinite(gradient.x)):
+                energy, gradient = jax.block_until_ready(energy_gradient(q))
+                if not np.isfinite(energy) or not np.all(np.isfinite(gradient)):
                     raise ValueError(f'Nonfinite initial energy/gradient for repeat {repeat}, chain {chain}')
+                state = init_chain(system, q)
                 keys = jr.split(run_key, args.warmup+args.draws)
                 jax.block_until_ready(keys)
                 qrows, deltas, accepts, finite = [], [], [], []
@@ -216,9 +212,9 @@ def run(args):
                         jax.block_until_ready((state, pending))
                         elapsed += time.perf_counter()-tick
                         if phase=='sampling':
-                            for qout, delta, accepted, isfinite in pending:
-                                qrows.append(np.asarray(qout)); deltas.append(float(delta))
-                                accepts.append(bool(accepted)); finite.append(bool(isfinite))
+                            for rec in pending:
+                                qrows.append(np.asarray(rec.state.pos)); deltas.append(float(rec.delta_h))
+                                accepts.append(bool(rec.accepted)); finite.append(bool(rec.finite))
                         print(f'  repeat={repeat} chain={chain} {phase} {min(begin+args.chunk,n)}/{n}', flush=True)
                     if phase=='warmup': chain_warmup=elapsed
                     else: chain_sampling=elapsed
@@ -238,7 +234,7 @@ def run(args):
                 with np.load(folder/f'chain_{r}_{c}.npz') as saved:
                     seconds += float(saved['sampling_seconds'])
             repeat_scores.append(efficiency(section, seconds, rhat_limit=args.rhat_limit))
-        diagnostics = probe(H, config, spec['method'], initial, jr.PRNGKey(args.seed+100000)) if args.probe else {}
+        diagnostics = probe(system, config, spec['method'], initial_pos, jr.key(args.seed+100000)) if args.probe else {}
         eligible = (stats['converged'] and finite.all() and args.draws>=500 and
                     stats['min_bulk_ess']>=args.min_ess and
                     all(s['converged'] and s['min_bulk_ess']>=args.min_ess for s in repeat_scores))

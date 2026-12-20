@@ -13,13 +13,13 @@
 # saved in 200-sample blocks. One array task per method (--methods); all tasks share OUTPUT and
 # write identical metadata.json, since each method has its own subfolder.
 # Resubmitting resumes from the last saved block of each chain; to rerun one method: sbatch --array=1 ...
-# Data defaults to /data/johngallagher/HMC-Research/hudson-bay-lynx-hare.csv.
+# Data defaults to /data/johngallagher/HMC-Research/data/hudson-bay-lynx-hare.csv.
 
 cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/lotka_volterra
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/lotka_volterra
 OUTPUT=/scratch/johngallagher/lv_blocks
 METHODS=(LF AA Newt FPI)
 METHOD=${METHODS[$SLURM_ARRAY_TASK_ID]}

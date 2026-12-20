@@ -19,7 +19,7 @@ cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/NCC_SIAM_26
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/NCC_SIAM_26
 OUTPUT=/scratch/johngallagher/neals_funnel_blocks
 
 echo "Running Neal's funnel timed blocks, T=${SLURM_ARRAY_TASK_ID}"

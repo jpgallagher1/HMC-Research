@@ -4,17 +4,17 @@
 `v3` streamlines the HMC/CHMC core around separable Hamiltonians $H(q, p) = U(q) + \frac{1}{2} p^\top M^{-1} p$, splits out `integrator.py` and `solver.py`, drops `QP` packing and `hamiltonian.py`, migrates to clean PEP 8 + modern JAX/BlackJAX conventions, and establishes dynamic-JIT-ready boundaries so `v3.1` can add Stan's methodology (forward-mode ODE sensitivities, dual-averaging + mass-matrix warmup, NUTS/dynamic trajectories, stiff ODEs, and randomized Jacobian estimators) without another core rewrite.
 
 Key architectural shifts:
-- **Installable `chmc` package:** A minimal `pyproject.toml` + `CHMC/__init__.py` maps lowercase `chmc` to `CHMC/` (`pip install -e .`), eliminating `sys.path.insert` hacks across modules, tests, and scripts while keeping existing `CHMC/scripts/` and `CHMC/pinnacles/` paths intact.
+- **Installable `chmc` package (`src/chmc/`):** See `docs/packaging_plan.md` for the standalone PyPA `src/` layout migration stripping `scripts/`, `pinnacles/`, `data/`, `tests/`, and `sandbox/` out of core `chmc`.
 - **No `QP` concatenation or `hamiltonian.py`:** Phase space is a two-leaf `PhaseState(pos, mom)` NamedTuple (zero-copy `.pos` and `.mom` access for phase-space and Jacobian research, zero pack/slice overhead). `hamiltonian.py`, `solvers.py`, and unused `constant_p` are deleted.
 - **Matrix-free `dim`-dimensional position system:** Momentum is eliminated analytically from the implicit AVF step. Sampling never builds a `2*dim × 2*dim` Jacobian.
 - **Schur-reduced `dim × dim` symmetric Jacobians & `logdet`:** Eliminating momentum reduces the `2*dim × 2*dim` phase-space Jacobian determinant identically to a ratio of two symmetric `dim × dim` HVP operators sharing the same quadrature nodes—cutting dense `logdet` cost by $8\times$, running in $O(\text{dim})$ on diagonal targets, short-circuiting to `0` for `n_pts = 1` (symplectic implicit midpoint), and exposing symmetric matvec hooks for future randomized `logdet`/trace estimators (SLQ / Hutch++).
 - **One kernel and one sampler, dynamic-JIT-ready:** `config.integrator` (`'leapfrog'` or `'avf'`) and `config.solver` select the method. `Mass` is a JAX pytree and non-debug integration uses `jax.lax.fori_loop`, so `(tau, n_steps, mass)` can vary dynamically inside JIT in `v3.1` warmup with zero XLA recompilation. Scalar potential `pot = U(pos)` is cached in `ChainCarry` (halving forward ODE energy evaluations per transition while preserving exact golden trajectory parity), non-finite proposals are always rejected, and scalar solver diagnostics are aggregated per transition.
 - **Minimal `ode.py` and `model.py`:** General-purpose fixed-step `rk4` + `DirectAdjoint` Diffrax `tsit5` (HVP-safe), and a minimal Stan-like constrained parameter layer compiling down to `Target`.
 
-Core file layout on branch `v3`:
-- **new:** `pyproject.toml`, `CHMC/__init__.py`, `CHMC/solver.py`, `CHMC/model.py`, `CHMC/ode.py`, `CHMC/tests_v3.py`
-- **rewritten:** `CHMC/datatypes.py`, `CHMC/target.py`, `CHMC/integrator.py`, `CHMC/sampler.py`
-- **deleted:** `CHMC/hamiltonian.py`, `CHMC/solvers.py`
+Core file layout on branch `v3` (under `src/chmc/` and `tests/` per `docs/packaging_plan.md`):
+- **new:** `pyproject.toml`, `src/chmc/__init__.py`, `src/chmc/solver.py`, `src/chmc/model.py`, `src/chmc/ode.py`, `tests/test_v3.py`
+- **rewritten:** `src/chmc/datatypes.py`, `src/chmc/target.py`, `src/chmc/integrator.py`, `src/chmc/sampler.py`, `src/chmc/metrics.py`
+- **deleted:** `hamiltonian.py`, `solvers.py`
 
 ---
 
@@ -61,8 +61,8 @@ Substituting $\overline{\text{mom}} = \text{mom}_0 - \frac{\tau}{2}\bar{g}$ elim
 
 1. **Branch, package setup, and golden baseline:**
    - Work on branch `v3` with this plan at `docs/v3plan.md`.
-   - Add minimal `pyproject.toml` (`package-dir = {"chmc" = "CHMC"}`) and `CHMC/__init__.py`; install editable (`pip install -e . --no-build-isolation` / `--no-deps`) in `HMC-Research`.
-   - Before removing `jaxopt`, ask before running JAX (per `CLAUDE.md`) and capture a golden `.npy` fixed-point result from `jaxopt.AndersonAcceleration` on one AVF step for `CHMC/tests_v3.py`.
+   - Follow `docs/packaging_plan.md` to set up `pyproject.toml` and `src/chmc/__init__.py`, and install editable (`pip install --no-build-isolation --no-deps -e .`) in `HMC-Research`.
+   - Before removing `jaxopt`, ask before running JAX (per `CLAUDE.md`) and capture a golden `.npy` fixed-point result from `jaxopt.AndersonAcceleration` on one AVF step for `tests/test_v3.py`.
 
 2. **`CHMC/datatypes.py` (rewrite):**
    - **Drop `QP`, `constant_p`, and unused legacy NamedTuples** (`HamiltonianState`, `IntegratorState`, `SamplerState`, `SamplerOutput`).

@@ -18,7 +18,7 @@ cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/banana
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/banana
 OUTPUT=/scratch/johngallagher/banana_blocks
 TAUS="0.0625 0.1 0.125 0.25 0.5"
 TS=(1.0 2.0 3.0 4.0 5.0)

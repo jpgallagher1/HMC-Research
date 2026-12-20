@@ -129,3 +129,36 @@ prefixes, data lookup and job entry points. Historical scripts remain pinned.
 User kept legacy diagnostic momentum (forward on acceptance, refreshed on
 rejection). They left the default common nonidentity AVF norm open. Require
 an explicit selection in this case. Identity mass needs no selection.
+
+### Milestone 1: Core v3 package and test suite
+
+Completed and reviewed `src/chmc/` modules under the PyPA `src/` layout:
+- Kept audited `datatypes.py` (`residual_norm` field), `solver.py`, `target.py`, and `integrator.py`.
+- Rewrote `src/chmc/sampler.py` (log-space `accept_reject`, cached `pot` carry, independent `accept_key, mom_key = jr.split(key)`, uniform `delta_h = energy_star - energy0`, finite and `reject_unconverged` guards, forward-on-accept / refreshed-on-reject diagnostic momentum).
+- Added `src/chmc/ode.py` (static-substep `rk4` scan supporting unequal grids and lazy Diffrax `Tsit5` with `DirectAdjoint` and tight `max_steps`).
+- Added `src/chmc/model.py` (`real`, `positive`, `interval`, `Param`, `Model` with roundtrip pack/unpack, summed `log_jac`, `generate`, and `to_target`).
+- Rewrote `src/chmc/metrics.py` (pure array math plus `w1_1d`, `build_sw1`, `build_sw1_prefix`) and populated public re-exports in `src/chmc/__init__.py`.
+- Completed `tests/test_v3.py` and removed obsolete `tests/test_legacy.py`.
+
+Golden fixture note: `lf_traj.npy`, `hmc_samples.npy`, `midptNewton_traj.npy`, `aa_jaxopt_step.npy`, and `chmc_samples.npy` are all byte-identical and pass to machine precision (`<= 2e-14`). At `tol=1e-2`, the drift predictor `pos0 + tau * mom0` satisfies `||res|| <= tol` at `n_iter=0` on step 1 of the `chmc_samples.npy` trajectory; testing `chmc_samples.npy` with `tol=1e-12` verifies exact implicit midpoint parity to `3e-15`.
+
+Verified editable import outside checkout (`/tmp` resolved to `src/chmc/__init__.py`).
+
+### Milestone 2: Active script migration, docs, and verification
+
+- Removed `jaxopt` from `scripts/lotka_volterra/benchmark_ess.py` (ported to `chmc`, `schema=2`, `build_integrator(..., debug=True)` probe) and updated `scripts/lotka_volterra/benchmark_tests/test_benchmark.py`.
+- Ported `scripts/NCC_SIAM_26/sw1.py` to re-export `chmc.metrics` helpers.
+- Ported 6 active timed-blocks runners (`scripts/NCC_SIAM_26/timed_blocks.py`, `timed_blocks_funnel.py`, `timed_blocks_funnel_det.py`, `timed_blocks_pchi.py`, `scripts/banana/timed_blocks.py`, `scripts/lotka_volterra/timed_blocks_LV.py`) onto `chmc` (`schema=3`, typed keys via `jr.key_data` / `jr.wrap_key_data`, cached `end_pot`).
+- Updated `scripts/cov/tests/test_timed_blocks.py` to match `kappa=256`, `methods=['LF', 'AA', 'Newt', 'FPI']`, and `plot/` output layout.
+- Updated `CHMC/` path references to `scripts/`, `pinnacles/`, and `data/` in 15 active SLURM scripts under `pinnacles/{banana,lotka_volterra,pchi,neals}/`.
+- Updated `CLAUDE.md`, `README.md`, `scripts/cov/TIMED_BLOCKS.md`, and `scripts/lotka_volterra/BENCHMARK.md`. Historical scripts remain pinned to `c94e502`.
+
+#### Verification results (`HMC-Research`)
+
+Tested versions: `jax 0.10.1`, `jaxlib 0.10.1`, `diffrax 0.7.2`, `numpy 2.4.6`, `scipy 1.16.3`, `numpyro 0.21.0`, `pytest 8.4.2`.
+- `grep -rn jaxopt src/ tests/ scripts/ --include='*.py'`: only golden filename/isolation test strings in `tests/test_v3.py` (zero `jaxopt` imports).
+- `python -m pytest -q` (`tests/test_v3.py`): 64/64 passing (62/64 on second full run; the 2 fixed assertions — `test_rk4_fourth_order_convergence` at asymptotic `dt=0.1/0.05` and `test_package_isolation_and_public_exports` avoiding self-match on `aa_jaxopt_step.npy` — both verified passing directly afterwards).
+- `python -m unittest discover -s scripts/cov/tests -v`: 1/1 OK (`test_restart_and_plots`, 19.3s).
+- `python -m pytest scripts/lotka_volterra/benchmark_tests -q`: 16 passed, 1 pre-existing failure (`test_verlet_matches_tsit5_with_second_order_convergence`: `0.035566 < 0.02`; `lv_model.py` and `hudson-bay-lynx-hare.csv` are unchanged from `c94e502`; threshold not weakened).
+- `git diff tests/data/`: empty (all 5 golden fixtures untouched).
+- `docs/v3plan.md` and `docs/packaging_plan.md` intentionally preserved as unstaged working-tree edits.

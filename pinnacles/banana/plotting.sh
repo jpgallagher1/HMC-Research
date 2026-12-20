@@ -13,15 +13,15 @@
 # (or plot_ppt/ with --ppt 1). Add --tau ... --T ... to plot only some of the grid.
 # --ppt 1 gives the 16 pt slide versions (plot_ppt/); remove it for the regular plots.
 # Pipeline:
-#   JOB=$(sbatch --parsable CHMC/pinnacles/banana/timed_blocks.sh)
-#   JOB=$(sbatch --parsable --dependency=afterok:${JOB} CHMC/pinnacles/banana/timed_sw.sh)
-#   sbatch --dependency=afterok:${JOB} CHMC/pinnacles/banana/plotting.sh
+#   JOB=$(sbatch --parsable pinnacles/banana/timed_blocks.sh)
+#   JOB=$(sbatch --parsable --dependency=afterok:${JOB} pinnacles/banana/timed_sw.sh)
+#   sbatch --dependency=afterok:${JOB} pinnacles/banana/plotting.sh
 
 cd /data/johngallagher/HMC-Research
 source ~/.bashrc
 conda activate HMC-Research
 
-SCRIPT_DIR=/home/johngallagher/data/HMC-Research/CHMC/scripts/banana
+SCRIPT_DIR=/home/johngallagher/data/HMC-Research/scripts/banana
 OUTPUT=/scratch/johngallagher/banana_blocks      # same as timed_blocks.sh and timed_sw.sh
 
 python -u ${SCRIPT_DIR}/plotting.py --output ${OUTPUT} --xaxis time --scale loglog --ppt 1
