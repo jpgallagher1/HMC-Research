@@ -83,6 +83,7 @@ class IntegratorConfig(NamedTuple):
     logdet: bool = False
     debug: bool = False
     reject_unconverged: bool = True
+    residual_norm: str | None = None
 
 
 METHODS = {

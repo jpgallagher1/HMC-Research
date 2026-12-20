@@ -1,619 +1,332 @@
-"""
-Description:
-    Numerical integrators for Hamiltonian dynamics.
-    USE THE CORRECT ENVIRONMENT:  HMC-Research
+"""Drift-kick-drift leapfrog and position-reduced quadrature AVF integration."""
 
-Author: John Gallagher
-Created: 2026-02-16
-Last Modified: 2026-10-26
-Version: 0.1
-"""
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import NamedTuple
+
 import jax
-from jax import vmap
 import jax.numpy as jnp
-from functools import partial
-from typing import Callable
-from datatypes import QP, IntegratorState, IntegratorConfig
-from hamiltonian import J_sym, qJ_sym, pJ_sym, J_sym_flat
-from scipy.special import roots_legendre
-from jaxopt import AndersonAcceleration
+import jax.scipy as jsp
+import numpy as np
+from jax import Array
 
-def lf_step_qp(
-        qp: QP,
-        gradH: Callable[[QP], QP],
-        τ: float
-) -> QP:
-    """
-    Single lf integration step.
+from chmc.datatypes import DebugInfo, IntegInfo, IntegratorConfig, PhaseState, SolveInfo
+from chmc.solver import get_solver
+from chmc.target import Target, complete
 
-    Does p-first 
 
-    note: that gradH is handled at hamiltonian specification
-    lol claude can't do math.
-    """
-    # Half step momentum
-    grad = gradH(qp)
-    qhalf= qp.q + 0.5 * τ * grad.symplectic().q
-    qhalf_p0 = QP.from_qp(q = qhalf, p = qp.p)
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class IdentityMass:
+    """Identity mass without array storage."""
 
-    # Full step position
-    grad_half = gradH(qhalf_p0)
-    p_new = qp.p + τ * grad_half.symplectic().p
-    qhalf_pnew = QP.from_qp(q = qhalf, p = p_new)
+    @property
+    def diag_vec(self) -> float:
+        return 1.0
 
-    # Half step momentum
-    grad_new = gradH(qhalf_pnew)
-    q_new = qhalf + 0.5 * τ * grad_new.symplectic().q
+    def mv(self, vec: Array) -> Array:
+        return vec
 
-    return QP.from_qp(q=q_new, p=p_new)
+    def inv_mv(self, vec: Array) -> Array:
+        return vec
 
-def lf_step_flat(
-    qp_flat: jnp.ndarray,
-    gradH_flat: Callable[[jnp.ndarray], jnp.ndarray],
-    τ: float
-) -> jnp.ndarray:
-    """
-    Leapfrog step using flat arrays and symplectic operations.
-    
-    Compatible with your original implementation. 
-    **Original implementation should step with p first**
-    Uses qJ_sym and pJ_sym for clarity.
-    
-    Args:
-        qp_flat: State as flat array [q, p]
-        gradH_flat: Gradient returning flat array
-        τ: Step size
-        
-    Returns:
-        Updated flat array
-    """
-    qp = QP(qp_flat)
-    grad_qp = QP(gradH_flat(qp_flat))
-    
-    # Half momentum step: p -= (τ/2) ∂H/∂q
-    qhalf_p0 = qp.to_array() + 0.5 * τ * qJ_sym(grad_qp).to_array()
-    
-    # Full position step: q += τ ∂H/∂p
-    grad_half = QP(gradH_flat(qhalf_p0))
-    qhalf_pout = qhalf_p0 + τ * pJ_sym(grad_half).to_array()
-    
-    # Half momentum step: p -= (τ/2) ∂H/∂q
-    grad_out = QP(gradH_flat(qhalf_pout))
-    qp_out = qhalf_pout + 0.5 * τ * qJ_sym(grad_out).to_array()
-    
-    return qp_out
+    def sqrt_mv(self, std_norm: Array) -> Array:
+        return std_norm
 
-# @partial(jax.jit, static_argnames=['N'])
-def lf_integrate(
-    qp: QP,
-    gradH: Callable[[QP], QP],
-    config: IntegratorConfig
-) -> QP:
-    """
-    LF integration using scan.
-    
-    Args:
-        qp: Initial state
-        gradH: Hamiltonian gradient
-        τ: Step size
-        N: Number of steps
-        
-    Returns:
-        Final state after N steps
-    """
-    def body_fn(qp_state, _):
-        qp_new = lf_step_qp(qp_state, gradH, config.τ)
-        return qp_new, None
-    
-    qp_final, _ = jax.lax.scan(body_fn, qp, None, length=config.N)
-    return qp_final
 
-def gen_leapfrog(
-        gradH: Callable[[QP], QP],
-        config: IntegratorConfig
-    ) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """
-    gradH: Hamiltonian gradient
-    config.τ: Step size
-    config.N: Number of steps"""
-    def leapfrog_qp(
-            qp_in: QP
-        ) -> QP:
-        """
-        LF integration using scan.
-        
-        Args:
-            qp_flat: Initial state            
-        Returns:
-            Final state after N steps
-        """
-        def body_fn(carry, _):
-            qp_state = carry
-            qp_new = lf_step_qp(qp_state, gradH, config.τ)
-            return qp_new, qp_new
-        
-        qp_final, traj = jax.lax.scan(body_fn, qp_in, None, length=config.N)
-        if config.debug:
-            return qp_final, traj
-        else:
-            return qp_final
-    return leapfrog_qp
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class DiagMass:
+    """Positive diagonal entries of the mass matrix."""
 
-def gen_leapfrog_old(
-    gradH_flat: Callable[[jnp.ndarray], jnp.ndarray],
-    config: IntegratorConfig
-) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """
-    Generate leapfrog integrator (flat array API).
-    
-    Compatible with your original gen_leapfrog.
-    """
-    def leapfrog(qp_flat: jnp.ndarray) -> jnp.ndarray:
-        def lf_step(carry_in, _):
-            qp0 = carry_in
-            qp_out = lf_step_flat(qp0, gradH_flat, config.τ)
-            return qp_out, _
-        
-        qp_final, _ = jax.lax.scan(lf_step, qp_flat, None, length=config.N)
-        return qp_final
-    
-    return leapfrog
+    diag: Array
 
-def midptNewtonFPI_step(
-        qp: QP,
-        gradH: Callable[[QP], QP],
-        config: IntegratorConfig,
-        solve: Callable = jnp.linalg.solve
-) -> tuple[QP, IntegratorState]:
-    """
-    returns [QP, IntegratorState]
-    Single implicit midpoint step via FPI (Newton's method)
+    @property
+    def diag_vec(self) -> Array:
+        return self.diag
 
-    Solves Solves: qp_{n+1} = qp_n + τ J ∇H(0.5(qp_n + qp_{n+1}))
-    
-    Using Newton iteration:
-    F(y) = y - qp_n - τ J ∇H(0.5(qp_n + y)) = 0
+    def mv(self, vec: Array) -> Array:
+        return self.diag * vec
 
-    x: FPI flat vector 
-    y: FPI (Newton) flat vector
-    """
-    x0 = qp
-    
-    def G(y):
-        """
-        Fixed point map: G(y) = x0 + τ J ∇H(0.5(x0 + y))
-        """
-        midpoint = 0.5 * (x0 + y)
-        grad_mid = gradH(midpoint)
-        return x0 + config.τ * J_sym(grad_mid)
-    
-    def F(y):
-        """
-        I think I need arrays here instead of QP objects like arrays
-        """
-        return y.x - G(y).x
-    
-    def newton_step(y):
-        jacF = jax.jacobian(F)
-        return QP(x0.x - jnp.linalg.solve(jacF(y).x, F(y)))
-    
-    def cond(carry):
-        """bool for while err> tol and iter< max_iter"""
-        i, y = carry
-        residual = F(y)
-        err = jnp.linalg.norm(residual)
-        return (err > config.tol) & (i< config.max_iter)
-    
-    def body_step(carry):
-        i, y = carry
-        return [i +1, newton_step(y)]
-    
-    # newton iteration
-    n_iter, qp_out = jax.lax.while_loop(cond, body_step, [0, x0])
+    def inv_mv(self, vec: Array) -> Array:
+        return vec / self.diag
 
-    residual = F(qp_out)
-    res_norm = jnp.linalg.norm(residual)
-    state = IntegratorState(
-        qp = qp_out,
-        residual= QP(residual),
-        step_size= config.τ,
-        n_iter = n_iter,
-        converged = res_norm<= config.tol,
-        residual_norm = res_norm
-    )
-    return qp_out, state
+    def sqrt_mv(self, std_norm: Array) -> Array:
+        return jnp.sqrt(self.diag) * std_norm
 
-def midptNewtonFPI_integrate(
-    qp: QP,
-    gradH: Callable[[QP], QP],
-    config: IntegratorConfig,
-    solve: Callable = jnp.linalg.solve
-) -> QP:
-    """
-    Multi-step implicit midpoint integration via FPI
-    Args:
-        qp: Initial state
-        gradH_flat: Gradient (flat arrays)
-        config: Configuration (τ, N, tol, max_iter)
-        solve: Linear solver
-        
-    Returns:
-        Final state after N steps
-    """
-    def body_fn(qp_state, _):
-        qp_new, state = midptNewtonFPI_step(qp_state, gradH, config, solve)
-        return qp_new, state
-    qp_final, states = jax.lax.scan(body_fn, qp, None, length=config.N)
-    return qp_final
 
-def gen_midptNewtonFPI(
-        gradH: Callable[[QP], QP],
-        config: IntegratorConfig,
-        solve: Callable = jnp.linalg.solve,
-) -> Callable[[jnp.ndarray], jnp.ndarray]:
-    """
-    Generate implicit midpt FPI integrator using flat arrays
-    """
-    def midptFPI_T(qp: QP) -> QP:
-        qp_out = midptNewtonFPI_integrate(qp, gradH, config, solve)
-        return qp_out
-    
-    return midptFPI_T
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class DenseMass:
+    """Lower Cholesky factor of a symmetric positive definite mass matrix."""
 
-def FPI(g, x0, max_iter, tol):
-    x = x0
-    err = jnp.inf
-    i = 0
-    while err > tol and i <=max_iter:
-        x_new = g(x)
-        err = jnp.linalg.norm(x_new - x)
-        x = x_new
-        i+=1
-    return x
+    chol: Array
 
-def gauss4(a: float,
-           b: float,
-            n_pts=4):
-    """
-    Generate the rescaled gauss quadrature points
-    """
-    β1 = (b-a)/2
-    β0= (a+b)/2
-    x0 = -jnp.sqrt(3/7 +(2/7)*jnp.sqrt(6/5))    
-    x1 = -jnp.sqrt(3/7 -(2/7)*jnp.sqrt(6/5))    
-    x2 = jnp.sqrt(3/7 -(2/7)*jnp.sqrt(6/5))    
-    x3 = jnp.sqrt(3/7 +(2/7)*jnp.sqrt(6/5))
+    @property
+    def diag_vec(self) -> None:
+        return None
 
-    w0 = (18-jnp.sqrt(30))/36
-    w1 = (18+jnp.sqrt(30))/36
-    w2 = (18+jnp.sqrt(30))/36
-    w3 = (18-jnp.sqrt(30))/36
+    def mv(self, vec: Array) -> Array:
+        return self.chol @ (self.chol.T @ vec)
 
-    Xout = β1*jnp.array([x0, x1, x2, x3])+β0
-    Wout = β1*jnp.array([w0, w1, w2, w3])
-    return Xout, Wout
-def gen_AVF(gradH, config):
-    """
-    ****USES gradH*****
-    """
-    roots, weights = roots_legendre(config.n_pts)
-    a, b = 0, 1
-    β1 = (b-a)/2
-    β0 = (a+b)/2
-    ti = β1*roots+β0
-    wi = β1*weights
+    def inv_mv(self, vec: Array) -> Array:
+        return jsp.linalg.cho_solve((self.chol, True), vec)
 
-    def AVF(qp0: QP,
-            qp1: QP,
-            )-> QP:
-        """Implementing AVF 
-        qp_{n+1} = qp_n + τ * J vmap(∇H)((qp_n + qp_{n+1}))
+    def sqrt_mv(self, std_norm: Array) -> Array:
+        return self.chol @ std_norm
 
-        This is numerical implementation but i'll likely need to do some more solving for gradH_flat
-        """
-        X0 = jnp.expand_dims(qp0.x, 0) # (1, 2*dim)
-        X1 = jnp.expand_dims(qp1.x, 0) # (1, 2*dim)
-        X = X0+ ti[:,None]@(X1-X0) # (nodes, 2*dim) + (nodes, 1)(1, 2*dim)
-        gradX = vmap(gradH)(QP(X)) #QP in, QP out (nodes, 2*dim)
-        x_out = qp0 + config.τ* J_sym(QP(wi@ gradX.x)) # Is the right implementation to do vgrad(X).x or vgrad(X)? 
-        return x_out
-    return AVF
 
-def gen_logdet(AVFfunc):
-    """
-    log|det ∂x1/∂x0| for implicit step x1 = G(x0, x1), via IFT:
-        ∂x1/∂x0 = (I - ∂G/∂x1)^{-1} ∂G/∂x0
-    """
-    G_flat = lambda x0, x1: AVFfunc(QP(x0), QP(x1)).x # flat so jacfwd gives (2*dim, 2*dim), not QP(QP(...))
-    jacG = jax.jacfwd(G_flat, argnums=(0, 1))
-    def step_logdet(qp0: QP, qp1: QP):
-        G0, G1 = jacG(qp0.x, qp1.x) # (2*dim, 2*dim) each
-        I = jnp.eye(G1.shape[0], dtype=G1.dtype)
-        sign0, logdet0 = jnp.linalg.slogdet(G0)
-        sign1, logdet1 = jnp.linalg.slogdet(I - G1)
-        return logdet0 - logdet1, sign0*sign1
-    return step_logdet
+Mass = IdentityMass | DiagMass | DenseMass
 
-def gen_FPI(func, config):
-    """
-    Possible todo: update the carry to use the IntegratorState NamedTuple
-    """
-    def FPI(carry, xs):
-        xn = carry
-        xn1 = func(xn, xn)
-        def cond(carry):
-            """bool for while err> tol and iter< max_iter"""
-            i, x, y = carry
-            err = jnp.linalg.norm(y.x-x.x)
-            # err = jnp.linalg.norm(residual)
-            return (err > config.tol) & (i< config.max_iter)
-        def body_step(carry):
-            i, x, y = carry
-            return (i+1, y, func(xn, y))
-        n_iter, x_last, x_next = jax.lax.while_loop(cond, body_step, (1, xn, xn1))
-        resid = jnp.linalg.norm(x_next.x - x_last.x)
-        # if config.logdet:
-        #     jacF = jax.jacfwd(func)
-        #     logdet = jnp.linalg.slogdet(jacF(xn, x_next).x.x)
-        #     return x_next, logdet, (x_next, n_iter, resid)
-        # else:
-        return x_next, (x_next, n_iter, resid)     # scan now iters & residual per step
-    return FPI
 
-def gen_AVF_FPI_T(gradH_flat, config):
-    """
-    debug returns all scan outputs:
-        final_state, traj, iters, resids                       (+ logdet, logdets, signs if config.logdet)
-    config.logdet (not debug) returns final_state, logdet
-    """
-    AVFfunc = gen_AVF(gradH_flat, config)
-    AVF_FPI = gen_FPI(AVFfunc, config)
-    step_logdet = gen_logdet(AVFfunc)
-    def body_step(carry, _):
-        xi, logdet = carry
-        x_next, (_, n_iter, resid) = AVF_FPI(xi, None)
-        if config.logdet: # python bool, jacobians only traced when on
-            logdet_i, sign = step_logdet(xi, x_next)
-        else:
-            logdet_i, sign = jnp.zeros_like(logdet), jnp.ones_like(logdet)
-        logdet = logdet + logdet_i
-        return (x_next, logdet), (x_next, n_iter, resid, logdet, sign)
-    def AVF_FPI_T(θω_init):
-        (final_state, logdet), (traj, iters, resids, logdets, signs) = jax.lax.scan(
-            body_step,
-            (θω_init, jnp.zeros((), θω_init.x.dtype)),
-            None,
-            config.N,
+def identity_mass() -> IdentityMass:
+    """Use a unit mass in every coordinate."""
+    return IdentityMass()
+
+
+def diag_mass(diag: Array) -> DiagMass:
+    """Build a mass from positive diagonal entries."""
+    return DiagMass(jnp.asarray(diag))
+
+
+def dense_mass(mat: Array) -> DenseMass:
+    """Factor the mass once for solves and sampling."""
+    return DenseMass(jnp.linalg.cholesky(mat))
+
+
+class SeparableSystem(NamedTuple):
+    """Potential and its derivatives, with a default momentum covariance."""
+
+    pot: Callable[[Array], Array]
+    grad_pot: Callable[[Array], Array]
+    hvp_pot: Callable[[Array, Array], Array]
+    hess_diag_pot: Callable[[Array], Array] | None
+    mass: Mass
+
+    @classmethod
+    def from_target(cls, target: Target, mass: Mass = identity_mass()) -> "SeparableSystem":
+        """Negate the log density and derivatives. hess_diag certifies diagonality."""
+        target = complete(target)
+        diagonal = None if target.hess_diag is None else lambda pos: -target.hess_diag(pos)
+        return cls(
+            lambda pos: -target.logpdf(pos),
+            lambda pos: -target.grad(pos),
+            lambda pos, vec: -target.hvp(pos, vec),
+            diagonal,
+            mass,
         )
-        if config.debug: # original order, logdet outputs appended only when on
-            return (final_state, traj, iters, resids) + ((logdet, logdets, signs) if config.logdet else ())
-        elif config.logdet:
-            return final_state, logdet
+
+    def kinetic(self, mom: Array, mass: Mass | None = None) -> Array:
+        """Compute half the squared inverse-mass norm."""
+        mass = self.mass if mass is None else mass
+        return 0.5 * jnp.dot(mom, mass.inv_mv(mom))
+
+    def energy(self, state: PhaseState, mass: Mass | None = None) -> Array:
+        """Return the Hamiltonian at one phase point."""
+        return self.pot(state.pos) + self.kinetic(state.mom, mass)
+
+
+def gauss_legendre01(n_pts: int) -> tuple[Array, Array]:
+    """Map Gauss-Legendre nodes and weights from [-1, 1] to [0, 1]."""
+    nodes, weights = np.polynomial.legendre.leggauss(n_pts)
+    return jnp.asarray(0.5 * (nodes + 1.0)), jnp.asarray(0.5 * weights)
+
+
+def _segment(pos0, pos1, nodes):
+    """Return shape (n_pts, dim) positions along the line segment."""
+    times = nodes.astype(pos0.dtype)[:, None]
+    return (1.0 - times) * pos0 + times * pos1
+
+
+def avf_gbar(
+    sys: SeparableSystem, pos0: Array, pos1: Array, nodes: Array, weights: Array
+) -> Array:
+    """Compute the quadrature average of the potential gradient."""
+    gradients = jax.vmap(sys.grad_pot)(_segment(pos0, pos1, nodes))
+    return weights.astype(pos0.dtype) @ gradients
+
+
+def avf_matvec(
+    sys: SeparableSystem,
+    mass: Mass,
+    tau: float | Array,
+    pos0: Array,
+    pos1: Array,
+    nodes: Array,
+    node_weights: Array,
+) -> Callable[[Array], Array]:
+    """Return the symmetric operator M + tau**2/2 times a weighted Hessian sum."""
+    points = _segment(pos0, pos1, nodes)
+    factors = node_weights.astype(pos0.dtype)
+
+    def matvec(vec: Array) -> Array:
+        products = jax.vmap(sys.hvp_pot, in_axes=(0, None))(points, vec)
+        return mass.mv(vec) + (0.5 * tau**2) * (factors @ products)
+
+    return matvec
+
+
+def avf_logdet(
+    sys: SeparableSystem,
+    mass: Mass,
+    tau: float | Array,
+    pos0: Array,
+    pos1: Array,
+    nodes: Array,
+    weights: Array,
+) -> tuple[Array, Array]:
+    """Return log absolute determinant and sign of the implicit quadrature map.
+
+    At a finite iterate this estimates the root-map correction. It does not
+    differentiate the solver's stopping rule or truncated update sequence.
+    """
+    if nodes.size == 1:
+        return jnp.zeros((), pos0.dtype), jnp.ones((), pos0.dtype)
+    points = _segment(pos0, pos1, nodes)
+    factors = jnp.stack((weights * (1.0 - nodes), weights * nodes)).astype(pos0.dtype)
+    factors = 0.5 * tau**2 * factors
+    if sys.hess_diag_pot is not None and mass.diag_vec is not None:
+        diagonals = mass.diag_vec + factors @ jax.vmap(sys.hess_diag_pot)(points)
+        signs = jnp.prod(jnp.sign(diagonals), axis=1)
+        # Subtract per coordinate before summing to limit cancellation.
+        logs = jnp.log(jnp.abs(diagonals))
+        return jnp.sum(logs[0] - logs[1]), signs[0] * signs[1]
+
+    def columns(vec):
+        # Share the node HVPs between numerator and denominator.
+        products = jax.vmap(sys.hvp_pot, in_axes=(0, None))(points, vec)
+        return mass.mv(vec) + factors @ products
+
+    matrices = jax.vmap(columns, out_axes=2)(jnp.eye(pos0.size, dtype=pos0.dtype))
+    signs, logs = jnp.linalg.slogdet(matrices)
+    return logs[0] - logs[1], signs[0] * signs[1]
+
+
+def leapfrog_step(
+    sys: SeparableSystem, state: PhaseState, tau: float | Array, mass: Mass
+) -> PhaseState:
+    """Drift half a step, kick once, then drift another half step."""
+    half = state.pos + 0.5 * tau * mass.inv_mv(state.mom)
+    mom = state.mom - tau * sys.grad_pot(half)
+    return PhaseState(half + 0.5 * tau * mass.inv_mv(mom), mom)
+
+
+def avf_step(
+    sys: SeparableSystem,
+    state: PhaseState,
+    tau: float | Array,
+    mass: Mass,
+    solver_fn: Callable,
+    nodes: Array,
+    weights: Array,
+    compute_logdet: bool = False,
+    *,
+    residual_norm: str | None = None,
+) -> tuple[PhaseState, SolveInfo, Array, Array]:
+    """Solve for position and reuse the terminal averaged force for momentum.
+
+    For e = position - fixed point map, choose position (||e||), scaled
+    (||M e||) or mass (sqrt(e.T M e)). They coincide for identity mass.
+    """
+    if residual_norm is None:
+        residual_norm = solver_fn.config.residual_norm
+    if residual_norm is None and isinstance(mass, IdentityMass):
+        residual_norm = "position"
+    if residual_norm not in ("position", "scaled", "mass"):
+        raise ValueError("Choose residual_norm='position', 'scaled' or 'mass' for AVF")
+    pos0, mom0 = state
+    predictor = pos0 + tau * mass.inv_mv(mom0)
+    factor = 0.5 * tau**2
+    node_weights = weights * nodes
+
+    def evaluate(pos1):
+        force = avf_gbar(sys, pos0, pos1, nodes, weights)
+        # Evaluate the same defect for every algorithm. XLA eliminates unused branches.
+        mapped = predictor - factor * mass.inv_mv(force)
+        residual = mass.mv(pos1 - pos0) - tau * mom0 + factor * force
+        if residual_norm == "scaled":
+            norm = jnp.linalg.norm(residual)
         else:
-            return final_state
-    return AVF_FPI_T
-
-def gen_AVF_AA_T(gradH_flat, config):
-    """
-    debug returns all scan outputs:
-        final_state, traj, iters                               (+ logdet, logdets, signs if config.logdet)
-    config.logdet (not debug) returns final_state, logdet
-    """
-    AVF = gen_AVF(gradH_flat, config)
-    step_logdet = gen_logdet(AVF)
-    # jaxopt AndersonAcceleration does FPI in the first entry
-    AVF_rev = lambda y,x0: AVF(x0, y)
-
-    AVF_AA = AndersonAcceleration(AVF_rev,beta=config.AA_beta,history_size=config.AA_m, tol=config.tol,implicit_diff=True,maxiter=config.max_iter)
-    def AVF_AA_t(carry, _):
-        """
-        Body Function for scan
-        AA for one dt, timestep.
-        """
-        xi, logdet = carry
-        init_guess = AVF(xi, xi)
-        out = AVF_AA.run(init_guess, xi)
-        if config.logdet: # python bool, jacobians only traced when on
-            logdet_i, sign = step_logdet(xi, out.params)
-        else:
-            logdet_i, sign = jnp.zeros_like(logdet), jnp.ones_like(logdet)
-        logdet = logdet + logdet_i
-        return (out.params, logdet), (out.params, out.state.iter_num, logdet, sign)
-
-    def AVF_AA_T(θω_init):
-
-        (final_state, logdet), (traj, iters, logdets, signs)  = jax.lax.scan(AVF_AA_t,
-                                                           (θω_init, jnp.zeros((), θω_init.x.dtype)),
-                                                           None,
-                                                           config.N
-                                                           )
-        if config.debug: # original order, logdet outputs appended only when on
-            return (final_state, traj, iters) + ((logdet, logdets, signs) if config.logdet else ())
-        elif config.logdet:
-            return final_state, logdet
-        else:
-            return final_state
-    return AVF_AA_T
-
-
-def gen_AVF_vecs(config):
-    """
-    
-    evaluation points for the AVF scheme
-    qp_{n+1} = qp_n + τ * J vmap(∇H)((qp_n + qp_{n+1}))
-    gives the vectors at the shifted lagrang nodes
-    for use in the vectorized gradient and jacobian. 
-    """
-    roots, weights = roots_legendre(config.n_pts)
-    a, b = 0, 1
-    β1 = (b-a)/2
-    β0 = (a+b)/2
-    ti = β1*roots+β0
-    wi = β1*weights
-    def AVF_vecs(qp0: QP,
-                 qp1: QP,
-                )-> QP:
-        """
-        in qp0, qp1
-        Out: X, wi, ti
-        """
-        X0 = jnp.expand_dims(qp0.x, -1)
-        X1 = jnp.expand_dims(qp1.x, -1)
-        X = X0+ ti*(X1-X0)
-        # apply QP(X.T) to have X.q and X.p behave correctly: 
-        # X.q 
-        return QP(X), wi, ti
-    return AVF_vecs
-
-def gen_gradH_gen_gauss(β):
-    """
-    H(x) =  1/β * q**β + 0.5*p**2
-    NO SYMPLECTIC MATRIX APPLIED
-    """
-    def gradH(qp):
-        """
-        H(x) =  1/β * q**β + 0.5*p**2
-        ∇H =  [q**(β-1), p]
-        """
-        return QP(jnp.concat([qp.q**(β-1), qp.p]))
-    return gradH
-def gen_jacH_gengauss(β):
-    """
-    H(x) =  1/β * q**β + 0.5*p**2
-    NO SYMPLECTIC MATRIX APPLIED
-    """
-    def jacH(qp):
-        """
-        diagonals only for separable hamiltonian of the form 
-        H(x) =  1/β * q**β + 0.5*p**2
-        with 
-        ∇**2 H =  [[(β-1)*q**(β-2), 0], 
-                            [0 , 1]]
-        """
-        return QP(jnp.concat([(β-1)*qp.q**(β-2),jnp.ones_like(qp.p)]))
-    return jacH
-# check that the jacH makes the same jacobian as jacfwd(AVF)
-def gen_AVF_jacF_diag(β, config):
-    """
-    Inputs: β, config
-    returns {τ J_sym @ Σ w_i *t_i * ∇**2 H (y)}
-
-    For separable hamiltonian of the form 
-    H(x) =  1/β * q**β + 0.5*p**2
-    with 
-    ∇**2 H =  [[(β-1)*q**(β-2), 0], 
-                        [0 , 1]]
-    F(y) = y - AVF(x0, y)
-    J_F(y) = I - {τ J_sym @ Σ w_i *t_i * ∇**2 H (y)}
-    returns the parenthesis portion as a single vector (the off diagonal component)
-    """
-
-    AVF_vecs = gen_AVF_vecs(config)
-    jacH_gg = gen_jacH_gengauss(β)
-    vjacH_gg = vmap(jacH_gg, in_axes=-1)
-
-
-    def jacF_AVF(x0, y):
-        """
-        returns {τ J_sym @ Σ w_i *t_i * ∇**2 H (y)}
-        of the approx form [[A, B], [C, D]] = JacF
-        where qp_out.q = diag(B), and qp_out.p = diag(C)
-        
-        
-        For separable hamiltonian of the form 
-        H(x) =  1/β * q**β + 0.5*p**2
-        with 
-        ∇**2 H =  [[(β-1)*q**(β-2), 0], 
-                            [0 , 1]]
-        F(y) = y - AVF(x0, y)
-        J_F(y) = I - {τ J_sym @ Σ w_i *t_i * ∇**2 H (y)}
-        returns the bracket portion as a single vector (the off diagonal component)
-        """
-        X, wi, ti = AVF_vecs(x0, y)
-        # X shape: (2n, config.npts) QP object
-        # wi shape: (config.npts,)
-        # ti shape: (config.npts,)
-        D_AVF = jnp.sum(wi*ti*vjacH_gg(X).x.T, axis=-1) 
-        qp_out = -config.τ*J_sym(QP(D_AVF))
-        return qp_out
-    return jacF_AVF
-
-# If [[a,b],[c,d]] = A, and by
-# then I have diag(b) and diag(c) and a, d = jnp.eye(dim)
-# I can solve in multiple ways: or I can u
-
-def solve2x2scalar(a,b,c,d,e,f):
-    """
-    this is the fastest solve for 2x2 Ax=b
-    [a,b],[c,d] = A
-    e,f = by
-    """
-    x2 = (a*f - e*c)/(a*d-b*c)
-    x1 = (e*d-b*f)/(a*d-b*c)
-    return x1, x2
-
-def gen_AVF_NewtonFPI_T(gradH_flat, config, β=4):
-    """
-    optional string: solve='gen_gauss'
-    then used for generalized-p-gauss
-
-    debug returns all scan outputs:
-        last, traj, iters, resids                              (+ logdet, logdets, signs if config.logdet)
-    config.logdet (not debug) returns last, logdet
-    """
-    AVF = gen_AVF(gradH_flat, config)
-    step_logdet = gen_logdet(AVF) # exact jacobian, NOT the diag approx used for the gen_gauss solve
-    def cond(carry):
-        i, _, dnorm = carry
-        return (dnorm > config.tol) & (i < config.max_iter)
-    if config.gen_gauss:
-        jacF_x0_y = gen_AVF_jacF_diag(β, config)
-        vsol2x2 = vmap(solve2x2scalar, in_axes=(None, 0, 0, None, 0,0))
-        def AVF_newton_t(qp:QP, _)-> QP:
-            x0 = qp
-            def F(y:QP):
-                return y - AVF(x0, y)   # flat residual R^n->R^n
-            jacF = lambda y: jacF_x0_y(x0, y) # QP object
-
-            def body(carry):
-                i, y, _ = carry # QP object
-                Fyx = F(y)
-                diagjacFyx = jacF(y)
-                dq, dp = vsol2x2(1, diagjacFyx.q, diagjacFyx.p, 1, Fyx.q, Fyx.p)
-                dy = QP(jnp.hstack((dq,dp)))
-                return i+1, y-dy, jnp.linalg.norm(dy.x)
-            n_iter, x_next, residual = jax.lax.while_loop(cond, body, (0, x0, jnp.inf))
-            return x_next, (n_iter, x_next, residual)
-    else:
-        def AVF_newton_t(qp: QP, _) -> QP:
-            x0 = qp
-            def F(yx):
-                return (QP(yx) - AVF(x0, QP(yx))).x   # flat residual R^n->R^n
-            jacF = jax.jacfwd(F)                             # square system
-
-
-            def body(carry):
-                i, yx, _ = carry
-                dy = jnp.linalg.solve(jacF(yx), F(yx))     # Newton increment, this step
-                return i + 1, yx - dy, jnp.linalg.norm(dy)
-
-            n_iter, x_next, residual = jax.lax.while_loop(cond, body, (0, x0.x, jnp.inf))
-            return  QP(x_next), (n_iter, QP(x_next), residual) # QP in traj, matches gen_gauss branch
-    def integrate_T(qp_init):
-        def Newton_step(carry, _):
-            xi, logdet = carry
-            x_next, (n_iter, _, residual) = AVF_newton_t(xi, _)
-            if config.logdet: # python bool, jacobians only traced when on
-                logdet_i, sign = step_logdet(xi, x_next)
+            defect = pos1 - mapped
+            if residual_norm == "mass":
+                norm = jnp.sqrt(jnp.dot(defect, mass.mv(defect)))
             else:
-                logdet_i, sign = jnp.zeros_like(logdet), jnp.ones_like(logdet)
-            logdet = logdet + logdet_i
-            return (x_next, logdet), (n_iter, x_next, residual, logdet, sign)
-        (last, logdet), (iters, traj, resids, logdets, signs) = jax.lax.scan(Newton_step, (qp_init, jnp.zeros((), qp_init.x.dtype)), None, config.N)
-        if config.debug: # original order, logdet outputs appended only when on
-            return (last, traj, iters, resids) + ((logdet, logdets, signs) if config.logdet else ())
-        elif config.logdet:
-            return last, logdet
-        else:
-            return last
-    return integrate_T
+                norm = jnp.linalg.norm(defect)
+        value = mapped if solver_fn.uses_fixed_point else residual
+        return value, norm, force
+
+    def matvec_at(pos1):
+        return avf_matvec(sys, mass, tau, pos0, pos1, nodes, node_weights)
+
+    precond_at = None
+    if mass.diag_vec is not None and sys.hess_diag_pot is not None:
+
+        def precond_at(pos1):
+            diagonals = jax.vmap(sys.hess_diag_pot)(_segment(pos0, pos1, nodes))
+            diag = mass.diag_vec + factor * (node_weights.astype(pos0.dtype) @ diagonals)
+            return lambda vec: vec / diag
+
+    pos1, info, force = solver_fn(evaluate, matvec_at, predictor, precond_at)
+    result = PhaseState(pos1, mom0 - tau * force)
+    if compute_logdet:
+        logdet, sign = avf_logdet(sys, mass, tau, pos0, pos1, nodes, weights)
+    else:
+        logdet, sign = jnp.zeros((), pos0.dtype), jnp.ones((), pos0.dtype)
+    return result, info, logdet, sign
+
+
+def build_integrator(sys: SeparableSystem, config: IntegratorConfig) -> Callable:
+    """Bind algorithm choices. Only the debug scan needs a concrete step count."""
+    if config.integrator == "avf":
+        solver_fn = get_solver(config)
+        nodes, weights = gauss_legendre01(config.n_pts)
+
+        def step(state, tau, mass):
+            return avf_step(sys, state, tau, mass, solver_fn, nodes, weights, config.logdet)
+
+    elif config.integrator == "leapfrog" and config.solver is None:
+
+        def step(state, tau, mass):
+            zero = jnp.zeros((), state.pos.dtype)
+            info = SolveInfo(jnp.int32(0), zero, jnp.asarray(True))
+            return leapfrog_step(sys, state, tau, mass), info, zero, jnp.ones_like(zero)
+
+    else:
+        raise ValueError(
+            f"Invalid integrator/solver pair: {config.integrator}, {config.solver}"
+        )
+
+    def integrate(
+        state: PhaseState,
+        tau: float | Array | None = None,
+        n_steps: int | Array | None = None,
+        mass: Mass | None = None,
+    ) -> tuple[PhaseState, IntegInfo | DebugInfo]:
+        """Integrate with dynamic parameters or collect a static-length trajectory."""
+        tau = jnp.asarray(config.tau if tau is None else tau, dtype=state.pos.dtype)
+        n_steps = config.n_steps if n_steps is None else n_steps
+        mass = sys.mass if mass is None else mass
+        if config.debug:
+
+            def record(current, _):
+                result, info, logdet, sign = step(current, tau, mass)
+                return result, (result, info, logdet, sign)
+
+            final, (traj, info, logs, signs) = jax.lax.scan(record, state, None, length=n_steps)
+            return final, DebugInfo(traj, info, jnp.sum(logs), logs, signs)
+
+        def advance(_, carry):
+            current, summary = carry
+            result, info, logdet, _ = step(current, tau, mass)
+            return result, IntegInfo(
+                summary.total_iters + info.n_iter,
+                jnp.maximum(summary.max_resid, info.resid_norm),
+                summary.all_converged & info.converged,
+                summary.logdet + logdet,
+            )
+
+        zero = jnp.zeros((), state.pos.dtype)
+        initial = IntegInfo(jnp.int32(0), zero, jnp.asarray(True), zero)
+        return jax.lax.fori_loop(0, n_steps, advance, (state, initial))
+
+    return integrate
