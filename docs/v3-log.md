@@ -105,3 +105,11 @@ docs/baselines/capture_anderson.py uses the exact cubic average for a quartic,
 jaxopt 0.8.3 in float64 and exclusive file creation. It converged in 17 iterations
 with residual 4.44e-16. All four pre-v3 blobs are unchanged. The capture script
 is provenance only and has no role in installation or testing.
+
+### Datatypes and decisions
+
+Verified batched two-leaf state, method dispatch and rounding with a generator
+grid. User changed reject_unconverged to True by default, chose the positive
+p-chi radius and requested active script migration with historical scripts
+pinned to c94e502. Holding nonidentity stopping units and rejection momentum for
+discussion. The initial public contract above records the pre-discussion design.

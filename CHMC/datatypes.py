@@ -1,109 +1,116 @@
-"""
-Description:
-    Core data structures for CHMC.
-    USE THE CORRECT ENVIRONMENT:  HMC-Research
+"""Phase space, solver diagnostics and static configuration for separable HMC."""
 
-Author: John Gallagher
-Created: 2026-02-16
-Last Modified: 2026-10-26
-Version: 0.1
+from collections.abc import Iterable
+from typing import NamedTuple
 
-All modules import from here to ensure type consistency and avoid indexing bugs.
-"""
-from typing import NamedTuple, Callable
-import jax
-import jax.numpy as jnp
-from dataclasses import dataclass
+from jax import Array
 
-@jax.tree_util.register_dataclass
-@dataclass(frozen=True)
-class QP:
-## partially generated with claude input ##
-    x: jnp.ndarray                          # the ONLY leaf — shape (..., 2*dim)
 
-    # views, for reading/debugging only
-    @property
-    def dim(self): return self.x.shape[-1] // 2
+class PhaseState(NamedTuple):
+    """Position and momentum with shape (..., dim) on separate pytree leaves."""
+
+    pos: Array
+    mom: Array
 
     @property
-    def q(self):   return self.x[..., : self.dim]
-    @property
-    def p(self):   return self.x[..., self.dim :]
+    def dim(self) -> int:
+        """Return the dimension of position space."""
+        return self.pos.shape[-1]
 
-    @classmethod
-    def from_qp(cls, q, p):                  # ergonomic constructor
-        return cls(jnp.concatenate([q, p], axis=-1))
 
-    # the object *is* the flat vector
-    def __add__(s, o):  return QP(s.x + (o.x if isinstance(o, QP) else o))
-    def __sub__(s, o):  return QP(s.x - (o.x if isinstance(o, QP) else o))
-    def __mul__(s, o):  return QP(s.x * (o.x if isinstance(o, QP) else o))
-    def __rmul__(s, o): return QP(o * s.x)
-    def __neg__(s):     return QP(-s.x)
-    def symplectic(s):  return QP.from_qp(s.p, -s.q)   # J·x = [p, -q]
+class SolveInfo(NamedTuple):
+    """Nonlinear updates and true residual at the returned iterate."""
 
-    def to_array(self) -> jnp.ndarray:
-        """Convert to flat array [q,p] for compatability with old code"""
-        return self.x
-    @classmethod
-    def from_array(cls, arr: jnp.ndarray):
-        """Convert from flat array[q,p]"""
-        # dim = arr.shape[0]//2 # depricated and largely unused now. 
-        return cls(arr)
+    n_iter: Array
+    resid_norm: Array
+    converged: Array
 
-class HamiltonianState(NamedTuple):
-    """State for Hamiltonian evaluation"""
-    qp: QP
-    energy: float
-    grad: QP # May create an issue downstream
 
-class IntegratorState(NamedTuple):
-    """State during FPI Newton iteration"""
-    qp: QP
-    residual: QP # F(qp) tolerance
-    step_size: float # adaptive step size during integration
-    n_iter: int
-    converged: bool
-    residual_norm: float
+class IntegInfo(NamedTuple):
+    """Constant-size diagnostics for an entire trajectory."""
 
-class SamplerState(NamedTuple):
-    """MCMC sampler state"""
-    qp: QP 
-    deltaH: float 
-    accepted: bool
+    total_iters: Array
+    max_resid: Array
+    all_converged: Array
+    logdet: Array
 
-class SamplerOutput(NamedTuple):
-    samples: jnp.ndarray # (n_samples, dim) - positions only
-    deltaH: jnp.ndarray # Energy differences
-    accept_rate: float # bool? 
 
-class IntegratorConfig (NamedTuple):
-    """Configuration for numerical integrators"""
-    τ: float # time-step size
-    T: float # final time T = N*τ
-    N: int # Number of integration steps = int(ceil(T/τ))
-    tol: float = 1e-2 # Tolerance of implicit method
-    max_iter: int = 3 # Max Newton iter
-    constant_p: bool = False # used in sampler
-    integrator: str = 'midptNewtonFPI'
-    AA_m: int = 5
-    AA_beta: float=1
-    n_pts: int = 4 # THIS IS NEW ####
-    trajectory: bool = False # THIS IS NEW ####
-    gen_gauss: bool = False
-    debug: bool = False
+class DebugInfo(NamedTuple):
+    """Post-step states, solve diagnostics and signed determinant information."""
+
+    traj: PhaseState
+    step_info: SolveInfo
+    logdet: Array
+    step_logdets: Array
+    step_signs: Array
+
+
+class ChainCarry(NamedTuple):
+    """State and cached potential evaluated at state.pos."""
+
+    state: PhaseState
+    pot: Array
+
+
+class SampleRecord(NamedTuple):
+    """Retained state and proposal diagnostics, with delta_h = proposed minus initial."""
+
+    state: PhaseState
+    delta_h: Array
+    accepted: Array
+    finite: Array
+    logdet: Array
+    total_iters: Array
+    max_resid: Array
+    all_converged: Array
+
+
+class IntegratorConfig(NamedTuple):
+    """Static algorithm choices and default trajectory parameters."""
+
+    tau: float
+    horizon: float
+    n_steps: int
+    integrator: str = "leapfrog"
+    solver: str | None = None
+    tol: float = 1e-2
+    max_iter: int = 3
+    lin_tol: float = 1e-8
+    lin_max_iter: int = 50
+    aa_hist: int = 5
+    aa_beta: float = 1.0
+    n_pts: int = 4
     logdet: bool = False
+    debug: bool = False
+    reject_unconverged: bool = True
 
-def gen_configs(taus, Ts, **kw):
-    """
-    One IntegratorConfig per (T, τ) pair, N = round(T/τ) so T = N*τ holds exactly.
-    Returns nested list configs[i][j] ~ (Ts[i], taus[j]), shape (len(Ts), len(taus)).
-    Extra kwargs (tol, max_iter, n_pts, ...) pass through to every config.
-    """
-    return [[IntegratorConfig(τ=float(τ), T=int(round(T/τ))*float(τ), N=int(round(T/τ)), **kw)
-             for τ in taus] for T in Ts]
 
-# Type aliases for clarity
-TargetDensity = Callable[[jnp.ndarray], float]
-MassMatrix = jnp.ndarray
-PrecisionMatrix = jnp.ndarray
+METHODS = {
+    "LF": ("leapfrog", None),
+    "FPI": ("avf", "fpi"),
+    "AA": ("avf", "aa"),
+    "Newton": ("avf", "newton_cg"),
+    "NewtonGMRES": ("avf", "newton_gmres"),
+    "NewtonDense": ("avf", "newton_dense"),
+}
+
+
+def config_for(method: str, **kwargs) -> IntegratorConfig:
+    """Select an integrator and solver by experiment label."""
+    integrator, solver = METHODS[method]
+    return IntegratorConfig(integrator=integrator, solver=solver, **kwargs)
+
+
+def build_configs(
+    taus: Iterable[float], horizons: Iterable[float], **kwargs
+) -> list[list[IntegratorConfig]]:
+    """Build a horizon-by-tau grid, rounding the requested length to whole steps."""
+    stepsizes = tuple(map(float, taus))
+    grid = []
+    for horizon in horizons:
+        row = []
+        for tau in stepsizes:
+            n_steps = int(round(horizon / tau))
+            row.append(IntegratorConfig(tau, n_steps * tau, n_steps, **kwargs))
+        grid.append(row)
+    return grid
