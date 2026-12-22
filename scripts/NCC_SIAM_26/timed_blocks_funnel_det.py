@@ -15,9 +15,9 @@ import numpy as np
 
 from chmc import (
     METHODS,
-    ChainCarry,
-    PhaseState,
-    SeparableSystem,
+    QP,
+    ChainState,
+    Hamiltonian,
     build_configs,
     build_kernel,
     init_chain,
@@ -74,7 +74,7 @@ assert all(np.isfinite(x) and x > 0 for x in [*taus, *Ts, tol])
 # Derived quantities and metadata
 # =============================================================================
 
-system = SeparableSystem.from_target(funnel(dim=dim, sigma=3.0))
+HH = Hamiltonian.from_target(funnel(dim=dim, sigma=3.0))
 
 key_meta = json.loads((keys_from / 'metadata.json').read_text())
 assert key_meta['seed'] == seed and key_meta['dim'] == dim and key_meta['block_size'] == block_size
@@ -123,7 +123,7 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
             if Ts[k] not in only_Ts:
                 continue
             config = configs[k][j]
-            kernel = build_kernel(system, config)
+            kernel = build_kernel(HH, config)
             scan_sampler = jax.jit(lambda carry, keys: jax.lax.scan(kernel, carry, keys))
 
             for i in range(n_runs):
@@ -134,13 +134,13 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
                 for index in [key_h[meth], key_j[j], key_k[k], i]:
                     key = jr.fold_in(key, index)
                 key, init_key = jr.split(key)
-                pos0, mom0 = jnp.split(jr.normal(init_key, shape=(2 * dim,), dtype=jnp.float64), 2)
-                init = init_chain(system, PhaseState(pos0, mom0))
+                qq0, pp0 = jnp.split(jr.normal(init_key, shape=(2 * dim,), dtype=jnp.float64), 2)
+                init = init_chain(HH, QP(qq0, pp0))
                 key_block = (keys_from / meth / f'tau_{taus[j]}' / f'T_{Ts[k]}' / f'run_{i}'
                              / 'block_00000000.npz')
                 if key_block.exists():
                     with np.load(key_block) as data:
-                        assert np.array_equal(data['start_qp'], np.asarray(jnp.concatenate(init.state))), (
+                        assert np.array_equal(data['start_qp'], np.asarray(jnp.concatenate(init.qp))), (
                             f'keys differ from {key_block}'
                         )
                 else:
@@ -154,8 +154,8 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
                         raise ValueError(f'Missing block in {folder}')
                 if files:
                     with np.load(files[-1]) as data:
-                        end_pos, end_mom = jnp.split(jnp.asarray(data['end_qp']), 2)
-                        init = ChainCarry(PhaseState(end_pos, end_mom), jnp.asarray(data['end_pot']))
+                        end_qq, end_pp = jnp.split(jnp.asarray(data['end_qp']), 2)
+                        init = ChainState(QP(end_qq, end_pp), jnp.asarray(data['end_pot']))
                         key = jr.wrap_key_data(jnp.asarray(data['next_key']))
                         elapsed = float(data['cumulative_runtime'])
                         start_block = len(files)
@@ -185,7 +185,7 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
                     next_key, block_key = jr.split(key)
                     chain_keys = jr.split(block_key, block_size)
                     jax.block_until_ready(chain_keys)
-                    start_qp = np.asarray(jnp.concatenate(init.state))
+                    start_qp = np.asarray(jnp.concatenate(init.qp))
 
                     start = time.perf_counter()
                     last, records = scan_sampler(init, chain_keys)
@@ -197,14 +197,14 @@ for h, meth in sorted(enumerate(methods), key=lambda hm: hm[1] != match_time_to)
                     temporary = path.with_suffix('.tmp')
                     with temporary.open('wb') as f:
                         np.savez(
-                            f, q=np.asarray(records.state.pos), p=np.asarray(records.state.mom),
-                            deltaHs=np.asarray(records.delta_h), accepted=np.asarray(records.accepted),
+                            f, q=np.asarray(records.qp.qq), p=np.asarray(records.qp.pp),
+                            deltaHs=np.asarray(records.delta_H), accepted=np.asarray(records.accepted),
                             logdets=np.asarray(records.logdet),
                             runtime=runtime, cumulative_runtime=elapsed,
                             start=l * block_size, stop=(l + 1) * block_size, start_qp=start_qp,
-                            end_qp=np.asarray(jnp.concatenate(last.state)),
-                            end_pot=np.asarray(last.pot),
-                            end_deltaH=np.asarray(records.delta_h[-1]),
+                            end_qp=np.asarray(jnp.concatenate(last.qp)),
+                            end_pot=np.asarray(last.U0),
+                            end_deltaH=np.asarray(records.delta_H[-1]),
                             end_accepted=np.asarray(records.accepted[-1]),
                             next_key=np.asarray(jr.key_data(next_key)),
                             tau=config.tau, T=config.horizon, N=config.n_steps,

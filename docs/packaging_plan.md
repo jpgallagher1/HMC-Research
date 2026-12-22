@@ -18,10 +18,11 @@ HMC-Online/
 ├── src/
 │   └── chmc/                      # PURE CORE PACKAGE ONLY (jax + numpy + scipy)
 │       ├── __init__.py            # Public package exports
-│       ├── datatypes.py           # PhaseState, IntegratorConfig, SolveInfo, SampleRecord, ...
-│       ├── solver.py              # fpi, anderson, newton_krylov, newton_dense, get_solver
-│       ├── target.py              # Target, complete, and the 6 benchmark target builders
-│       ├── integrator.py          # Mass pytrees, SeparableSystem, build_integrator, avf_logdet
+│       ├── datatypes.py           # QP, IntegratorConfig, SolveInfo, ChainState, SampleRecord, ...
+│       ├── target.py              # Target, fill_derivatives, and the 6 benchmark target builders
+│       ├── hamiltonian.py         # Mass pytrees, Hamiltonian (UU, gradU, hvpU, KK, gradK)
+│       ├── solver.py              # fpi, anderson, newton, Iterate
+│       ├── integrator.py          # leapfrog_step, avf_step, avf_logdet, build_integrator
 │       ├── sampler.py             # init_chain, build_kernel, sample, extract_*
 │       ├── ode.py                 # ODE, solve (rk4, DirectAdjoint tsit5)
 │       ├── model.py               # Param, Model, real, positive, interval
@@ -127,9 +128,9 @@ Once installed, `import chmc` and `from chmc.integrator import build_integrator`
 
 ### `src/chmc/__init__.py`
 Re-export the primary package API cleanly so callers can write `import chmc`:
-- **Types & config:** `PhaseState`, `SolveInfo`, `IntegInfo`, `DebugInfo`, `ChainCarry`, `SampleRecord`, `IntegratorConfig`, `METHODS`, `build_configs`, `config_for`
-- **Targets & models:** `Target`, `complete`, `Param`, `Model`, `real`, `positive`, `interval`, `ODE`, `solve`
-- **System, integrators & sampling:** `IdentityMass`, `DiagMass`, `DenseMass`, `identity_mass`, `diag_mass`, `dense_mass`, `SeparableSystem`, `build_integrator`, `init_chain`, `build_kernel`, `sample`, `extract_positions`, `extract_momenta`, `extract_energy`
+- **Types & config:** `QP`, `SolveInfo`, `IntegratorInfo`, `DebugInfo`, `ChainState`, `SampleRecord`, `IntegratorConfig`, `METHODS`, `build_configs`, `config_for`
+- **Targets & models:** `Target`, `fill_derivatives`, `Param`, `Model`, `real`, `positive`, `interval`, `ODE`, `solve`
+- **Hamiltonian, integrators & sampling:** `IdentityMass`, `DiagMass`, `DenseMass`, `identity_mass`, `diag_mass`, `dense_mass`, `Hamiltonian`, `build_integrator`, `init_chain`, `build_kernel`, `sample`, `extract_positions`, `extract_momenta`, `extract_energy`
 
 ---
 

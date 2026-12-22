@@ -1,4 +1,13 @@
-"""Separable HMC/CHMC kernels with cached potentials and finite/convergence guards."""
+"""
+Description:
+    MCMC samplers: one HMC/CHMC transition kernel for leapfrog and AVF proposals.
+    USE THE CORRECT ENVIRONMENT:  HMC-Research
+
+Author: John Gallagher
+Created: 2026-02-16
+Last Modified: 2026-12-19
+Version: 0.3.0
+"""
 
 from collections.abc import Callable
 
@@ -7,82 +16,103 @@ import jax.numpy as jnp
 import jax.random as jr
 from jax import Array
 
-from chmc.datatypes import ChainCarry, IntegratorConfig, PhaseState, SampleRecord
-from chmc.integrator import Mass, SeparableSystem, build_integrator, identity_mass
+from chmc.datatypes import QP, ChainState, IntegratorConfig, SampleRecord
+from chmc.hamiltonian import Hamiltonian, IdentityMass, Mass
+from chmc.integrator import build_integrator
 
 
-def draw_momentum(pos: Array, key: Array, mass: Mass = identity_mass()) -> Array:
-    """Draw momentum mom ~ N(0, mass) matching the shape and dtype of pos."""
-    std_norm = jr.normal(key, shape=pos.shape, dtype=pos.dtype)
-    return mass.sqrt_mv(std_norm)
+def draw_momentum(qq: Array, key: Array, mass: Mass = IdentityMass()) -> Array:
+    """p ~ N(0, M) with the shape and dtype of qq: p = L z, L Lᵀ = M, z ~ N(0, I)."""
+    zz = jr.normal(key, shape=qq.shape, dtype=qq.dtype)
+    return mass.sqrt_dot(zz)
 
 
 def accept_reject(
-    delta_h: float | Array,
+    delta_H: float | Array,
     key: Array,
     logdet: float | Array = 0.0,
     valid: bool | Array = True,
 ) -> Array:
-    """Evaluate Metropolis-Hastings acceptance in log space for delta_h = H_prop - H_init."""
-    delta_arr = jnp.asarray(delta_h)
-    dtype = jnp.result_type(delta_arr, 1.0)
-    log_uni = jnp.log(jr.uniform(key, shape=(), dtype=dtype))
+    """
+    Metropolis-Hastings in log space, delta_H = H(proposal) - H(start):
+        accept  iff  valid  and  log u <= min(0, -delta_H + log|det J|),   u ~ U(0, 1)
+    """
+    delta_H = jnp.asarray(delta_H)
+    dtype = jnp.result_type(delta_H, 1.0)
+    log_u = jnp.log(jr.uniform(key, shape=(), dtype=dtype))
     log_alpha = jnp.minimum(
-        jnp.zeros((), dtype=dtype), -delta_arr + jnp.asarray(logdet, dtype=dtype)
+        jnp.zeros((), dtype=dtype), -delta_H + jnp.asarray(logdet, dtype=dtype)
     )
-    return jnp.asarray(valid, dtype=jnp.bool_) & (log_uni <= log_alpha)
+    return jnp.asarray(valid, dtype=jnp.bool_) & (log_u <= log_alpha)
 
 
-def init_chain(sys: SeparableSystem, init: Array | PhaseState | ChainCarry) -> ChainCarry:
-    """Construct an initial chain carry with cached potential U(pos)."""
-    if isinstance(init, ChainCarry):
+def init_chain(HH: Hamiltonian, init: Array | QP | ChainState) -> ChainState:
+    """
+    Starting ChainState from a position qq, a QP, or an existing ChainState.
+    A bare position starts with zero momentum. U(qq) is evaluated once, here.
+    """
+    if isinstance(init, ChainState):
         return init
-    if isinstance(init, PhaseState):
-        state = PhaseState(jnp.asarray(init.pos), jnp.asarray(init.mom))
+    if isinstance(init, QP):
+        qp = QP(jnp.asarray(init.qq), jnp.asarray(init.pp))
     else:
-        pos = jnp.asarray(init)
-        state = PhaseState(pos, jnp.zeros_like(pos))
-    return ChainCarry(state, sys.pot(state.pos))
+        qq = jnp.asarray(init)
+        qp = QP(qq, jnp.zeros_like(qq))
+    return ChainState(qp, HH.UU(qp.qq))
 
 
 def build_kernel(
-    sys: SeparableSystem, config: IntegratorConfig
-) -> Callable[[ChainCarry, Array], tuple[ChainCarry, SampleRecord]]:
-    """Build a single-transition MCMC kernel carrying cached potential and diagnostics."""
+    HH: Hamiltonian, config: IntegratorConfig
+) -> Callable[[ChainState, Array], tuple[ChainState, SampleRecord]]:
+    """
+    One HMC/CHMC transition, written as a jax.lax.scan body:
+        kernel(state, key) -> (next state, SampleRecord)
+    1. draw p0 ~ N(0, M)
+    2. integrate (q0, p0) to the proposal (q*, p*)
+    3. accept with probability min(1, exp(-ΔH + log|det J|)), ΔH = H(q*, p*) - H(q0, p0).
+       Non-finite proposals are always rejected, unconverged ones when
+       config.reject_unconverged.
+    U(q0) comes from the state, so each transition evaluates U once, at q*.
+    The next state keeps p* if accepted and p0 if rejected.
+    """
     if config.debug:
-        raise ValueError("build_kernel requires config.debug=False")
-    integrate = build_integrator(sys, config)
+        raise ValueError("build_kernel needs config.debug=False")
+    integrate = build_integrator(HH, config)
 
-    def kernel(carry: ChainCarry, key: Array) -> tuple[ChainCarry, SampleRecord]:
-        accept_key, mom_key = jr.split(key)
-        mom0 = draw_momentum(carry.state.pos, mom_key, sys.mass)
-        start_state = PhaseState(carry.state.pos, mom0)
-        energy0 = carry.pot + sys.kinetic(mom0)
+    def kernel(state: ChainState, key: Array) -> tuple[ChainState, SampleRecord]:
+        key_accept, key_draw = jr.split(key)
 
-        prop_state, info = integrate(start_state)
-        prop_pot = sys.pot(prop_state.pos)
-        energy_star = prop_pot + sys.kinetic(prop_state.mom)
-        delta_h = energy_star - energy0
+        # Resample momentum
+        qq0 = state.qp.qq
+        pp0 = draw_momentum(qq0, key_draw, HH.mass)
+        qp0 = QP(qq0, pp0)
+        H0 = state.U0 + HH.KK(pp0)
 
+        # Integrate
+        qp_star, info = integrate(qp0)
+        U_star = HH.UU(qp_star.qq)
+        H_star = U_star + HH.KK(qp_star.pp)
+        delta_H = H_star - H0
+
+        # Accept/reject
         finite = (
-            jnp.all(jnp.isfinite(prop_state.pos))
-            & jnp.all(jnp.isfinite(prop_state.mom))
-            & jnp.isfinite(prop_pot)
-            & jnp.isfinite(delta_h)
+            jnp.all(jnp.isfinite(qp_star.qq))
+            & jnp.all(jnp.isfinite(qp_star.pp))
+            & jnp.isfinite(U_star)
+            & jnp.isfinite(delta_H)
             & jnp.isfinite(info.logdet)
         )
         valid = finite & info.all_converged if config.reject_unconverged else finite
-        accepted = accept_reject(delta_h, accept_key, info.logdet, valid=valid)
+        accepted = accept_reject(delta_H, key_accept, info.logdet, valid=valid)
 
-        next_state = PhaseState(
-            jnp.where(accepted, prop_state.pos, start_state.pos),
-            jnp.where(accepted, prop_state.mom, start_state.mom),
+        qp_next = QP(
+            jnp.where(accepted, qp_star.qq, qp0.qq),
+            jnp.where(accepted, qp_star.pp, qp0.pp),
         )
-        next_pot = jnp.where(accepted, prop_pot, carry.pot)
-        next_carry = ChainCarry(next_state, next_pot)
+        state_next = ChainState(qp_next, jnp.where(accepted, U_star, state.U0))
         record = SampleRecord(
-            next_state,
-            delta_h,
+            qp_next,
+            delta_H,
             accepted,
             finite,
             info.logdet,
@@ -90,40 +120,40 @@ def build_kernel(
             info.max_resid,
             info.all_converged,
         )
-        return next_carry, record
+        return state_next, record
 
     return kernel
 
 
 def sample(
-    sys: SeparableSystem,
+    HH: Hamiltonian,
     config: IntegratorConfig,
-    init: Array | PhaseState | ChainCarry,
+    init: Array | QP | ChainState,
     keys: Array,
 ) -> SampleRecord:
-    """Run a chain over an array of per-step PRNG keys and return stacked SampleRecords."""
-    carry0 = init_chain(sys, init)
-    kernel = build_kernel(sys, config)
-    _, records = jax.lax.scan(kernel, carry0, keys)
+    """Run one chain, one transition per key; returns the SampleRecords stacked."""
+    state0 = init_chain(HH, init)
+    kernel = build_kernel(HH, config)
+    _, records = jax.lax.scan(kernel, state0, keys)
     return records
 
 
 def extract_positions(records: SampleRecord, accepted_only: bool = False) -> Array:
-    """Return positions with shape (n_samples, dim), optionally filtered to accepted steps."""
+    """Positions qq, shape (n_samples, dim); only accepted transitions if accepted_only."""
     if accepted_only:
-        return records.state.pos[records.accepted]
-    return records.state.pos
+        return records.qp.qq[records.accepted]
+    return records.qp.qq
 
 
 def extract_momenta(records: SampleRecord, accepted_only: bool = False) -> Array:
-    """Return momenta with shape (n_samples, dim), optionally filtered to accepted steps."""
+    """Momenta pp, shape (n_samples, dim); only accepted transitions if accepted_only."""
     if accepted_only:
-        return records.state.mom[records.accepted]
-    return records.state.mom
+        return records.qp.pp[records.accepted]
+    return records.qp.pp
 
 
 def extract_energy(records: SampleRecord, accepted_only: bool = False) -> Array:
-    """Return delta_h = H_prop - H_init, optionally filtered to accepted steps."""
+    """delta_H = H(proposal) - H(start), shape (n_samples,); only accepted if accepted_only."""
     if accepted_only:
-        return records.delta_h[records.accepted]
-    return records.delta_h
+        return records.delta_H[records.accepted]
+    return records.delta_H

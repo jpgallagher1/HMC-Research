@@ -19,8 +19,8 @@ import jax.random as jr
 import numpy as np
 import chmc
 from chmc import (
-    PhaseState,
-    SeparableSystem,
+    QP,
+    Hamiltonian,
     Target,
     build_integrator,
     build_kernel,
@@ -64,12 +64,12 @@ def make_config(spec):
     )
 
 
-def probe(system, config, method, initial_pos, key):
+def probe(HH, config, method, initial_qq, key):
     """Untimed full trajectory: actual fixed-point residuals and iteration counts."""
     if method != 'AA':
         return {}
-    start = PhaseState(initial_pos, draw_momentum(initial_pos, key, system.mass))
-    integrate = build_integrator(system, config._replace(debug=True))
+    start = QP(initial_qq, draw_momentum(initial_qq, key, HH.mass))
+    integrate = build_integrator(HH, config._replace(debug=True))
     _, detail = jax.block_until_ready(jax.jit(integrate)(start))
     iters = np.asarray(detail.step_info.n_iter)
     residuals = np.asarray(detail.step_info.resid_norm)
@@ -160,17 +160,17 @@ def run(args):
     posterior, _, center = build_model(args.data, args.ode_dt, args.notebook_priors, args.ode_solver)
     dtype = jnp.float64 if args.dtype=='float64' else jnp.float32
     center = center.astype(dtype)
-    system = SeparableSystem.from_target(Target(center.size, posterior))
-    energy_gradient = jax.jit(lambda pos: (system.pot(pos), system.grad_pot(pos)))
+    HH = Hamiltonian.from_target(Target(center.size, posterior))
+    energy_gradient = jax.jit(lambda qq: (HH.UU(qq), HH.gradU(qq)))
     for spec in configurations(args):
         identity = hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()[:12]
         folder = root/(spec['method']+'_'+identity); folder.mkdir(exist_ok=True)
         if (folder/'result.json').exists():
             print('SKIP', folder.name, flush=True); continue
         config = make_config(spec)
-        kernel = build_kernel(system, config)
+        kernel = build_kernel(HH, config)
         # One compiled transition avoids enormous nested scan compilations and allows checkpoints.
-        example = init_chain(system, center)
+        example = init_chain(HH, center)
         t0 = time.perf_counter()
         compiled = jax.jit(kernel).lower(example, jr.key(0)).compile()
         compile_seconds = time.perf_counter()-t0
@@ -180,7 +180,7 @@ def run(args):
         sampling_seconds = warmup_seconds = 0.
         first_rng = jr.fold_in(jr.fold_in(jr.key(args.seed), 0), 0)
         first_init_key, _ = jr.split(first_rng)
-        initial_pos = center+args.init_scale*jr.normal(first_init_key, center.shape, dtype=dtype)
+        initial_qq = center+args.init_scale*jr.normal(first_init_key, center.shape, dtype=dtype)
         for repeat in range(args.repeats):
             for chain in range(args.chains):
                 checkpoint = folder/f'chain_{repeat}_{chain}.npz'
@@ -196,7 +196,7 @@ def run(args):
                 energy, gradient = jax.block_until_ready(energy_gradient(q))
                 if not np.isfinite(energy) or not np.all(np.isfinite(gradient)):
                     raise ValueError(f'Nonfinite initial energy/gradient for repeat {repeat}, chain {chain}')
-                state = init_chain(system, q)
+                state = init_chain(HH, q)
                 keys = jr.split(run_key, args.warmup+args.draws)
                 jax.block_until_ready(keys)
                 qrows, deltas, accepts, finite = [], [], [], []
@@ -213,7 +213,7 @@ def run(args):
                         elapsed += time.perf_counter()-tick
                         if phase=='sampling':
                             for rec in pending:
-                                qrows.append(np.asarray(rec.state.pos)); deltas.append(float(rec.delta_h))
+                                qrows.append(np.asarray(rec.qp.qq)); deltas.append(float(rec.delta_H))
                                 accepts.append(bool(rec.accepted)); finite.append(bool(rec.finite))
                         print(f'  repeat={repeat} chain={chain} {phase} {min(begin+args.chunk,n)}/{n}', flush=True)
                     if phase=='warmup': chain_warmup=elapsed
@@ -234,7 +234,7 @@ def run(args):
                 with np.load(folder/f'chain_{r}_{c}.npz') as saved:
                     seconds += float(saved['sampling_seconds'])
             repeat_scores.append(efficiency(section, seconds, rhat_limit=args.rhat_limit))
-        diagnostics = probe(system, config, spec['method'], initial_pos, jr.key(args.seed+100000)) if args.probe else {}
+        diagnostics = probe(HH, config, spec['method'], initial_qq, jr.key(args.seed+100000)) if args.probe else {}
         eligible = (stats['converged'] and finite.all() and args.draws>=500 and
                     stats['min_bulk_ess']>=args.min_ess and
                     all(s['converged'] and s['min_bulk_ess']>=args.min_ess for s in repeat_scores))

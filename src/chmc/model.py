@@ -1,7 +1,16 @@
-"""Constrained parameter bijections and Stan-style model compilation to Target."""
+"""
+Description:
+    Stan-style models: constrained parameters θ, sampled through an unconstrained
+    flat vector φ, compiled down to a Target.
+    USE THE CORRECT ENVIRONMENT:  HMC-Research
+
+Author: John Gallagher
+Created: 2026-12-19
+Last Modified: 2026-12-19
+Version: 0.3.0
+"""
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from math import prod
 from typing import Any, NamedTuple
 
@@ -10,11 +19,14 @@ import jax.numpy as jnp
 import numpy as np
 from jax import Array
 
-from chmc.target import Target, complete
+from chmc.target import Target, fill_derivatives
 
 
 class Constraint(NamedTuple):
-    """Bijection between unconstrained phi and constrained theta with summed log Jacobian."""
+    """
+    Elementwise bijection between unconstrained φ and constrained θ:
+        constrain(φ) = θ,    unconstrain(θ) = φ,    log_jac(φ) = Σ log|∂θ/∂φ|
+    """
 
     constrain: Callable[[Array], Array]
     unconstrain: Callable[[Array], Array]
@@ -22,7 +34,7 @@ class Constraint(NamedTuple):
 
 
 def real() -> Constraint:
-    """Identity constraint on unconstrained real space."""
+    """θ = φ on the real line."""
     return Constraint(
         constrain=lambda phi: phi,
         unconstrain=lambda theta: theta,
@@ -31,7 +43,7 @@ def real() -> Constraint:
 
 
 def positive() -> Constraint:
-    """Exponential bijection onto (0, inf)."""
+    """θ = e^φ on (0, ∞), so log|∂θ/∂φ| = φ."""
     return Constraint(
         constrain=jnp.exp,
         unconstrain=jnp.log,
@@ -40,21 +52,22 @@ def positive() -> Constraint:
 
 
 def interval(lo: float | Array, hi: float | Array) -> Constraint:
-    """Scaled sigmoid bijection onto the open interval (lo, hi)."""
-    lo_np = np.asarray(lo, dtype=float)
-    hi_np = np.asarray(hi, dtype=float)
-    if not np.all(lo_np < hi_np):
-        raise ValueError("interval requires lo < hi elementwise.")
+    """
+    θ = lo + (hi - lo) sigmoid(φ) on (lo, hi), so
+        log|∂θ/∂φ| = log(hi - lo) + log sigmoid(φ) + log sigmoid(-φ)
+    """
+    if not np.all(np.asarray(lo, dtype=float) < np.asarray(hi, dtype=float)):
+        raise ValueError("interval needs lo < hi elementwise.")
 
     def constrain(phi: Array) -> Array:
-        lo_arr = jnp.asarray(lo, dtype=phi.dtype)
+        lo_ = jnp.asarray(lo, dtype=phi.dtype)
         span = jnp.asarray(hi - lo, dtype=phi.dtype)
-        return lo_arr + span * jax.nn.sigmoid(phi)
+        return lo_ + span * jax.nn.sigmoid(phi)
 
     def unconstrain(theta: Array) -> Array:
-        lo_arr = jnp.asarray(lo, dtype=theta.dtype)
-        hi_arr = jnp.asarray(hi, dtype=theta.dtype)
-        return jnp.log(theta - lo_arr) - jnp.log(hi_arr - theta)
+        lo_ = jnp.asarray(lo, dtype=theta.dtype)
+        hi_ = jnp.asarray(hi, dtype=theta.dtype)
+        return jnp.log(theta - lo_) - jnp.log(hi_ - theta)
 
     def log_jac(phi: Array) -> Array:
         span = jnp.broadcast_to(jnp.asarray(hi - lo, dtype=phi.dtype), phi.shape)
@@ -63,18 +76,17 @@ def interval(lo: float | Array, hi: float | Array) -> Constraint:
     return Constraint(constrain=constrain, unconstrain=unconstrain, log_jac=log_jac)
 
 
-DEFAULT_REAL = real()
-
-
 class Param(NamedTuple):
-    """Named model parameter specification with static shape and constraint."""
+    """One named parameter block θ[name] with a static shape and a constraint."""
 
     name: str
     shape: tuple[int, ...] = ()
-    constraint: Constraint = DEFAULT_REAL
+    constraint: Constraint = real()
 
 
-class _ParamSlice(NamedTuple):
+class _Slot(NamedTuple):
+    """Where one parameter sits in φ: phi[start:stop], reshaped to shape."""
+
     name: str
     start: int
     stop: int
@@ -82,84 +94,92 @@ class _ParamSlice(NamedTuple):
     constraint: Constraint
 
 
-@dataclass(frozen=True)
 class Model:
-    """Constrained probabilistic model compiling down to an unconstrained Target."""
+    """
+    Model on constrained parameters θ (a dict name -> array), sampled in φ:
+        log π(φ) = log p(θ) + log p(data | θ) + log|det ∂θ/∂φ|,    θ = constrain(φ)
+    φ is one flat vector holding every Param in order.
+        log_prior(θ), log_lik(θ, data), and optional generated(θ, data)
+    """
 
-    params: Sequence[Param]
-    data: Any
-    log_prior: Callable[[dict[str, Array]], Array]
-    log_lik: Callable[[dict[str, Array], Any], Array]
-    generated: Callable[[dict[str, Array], Any], Any] | None = None
-    _slices: tuple[_ParamSlice, ...] = field(init=False, repr=False)
-    dim: int = field(init=False)
+    def __init__(
+        self,
+        params: Sequence[Param],
+        data: Any,
+        log_prior: Callable[[dict[str, Array]], Array],
+        log_lik: Callable[[dict[str, Array], Any], Array],
+        generated: Callable[[dict[str, Array], Any], Any] | None = None,
+    ):
+        self.params = tuple(params)
+        self.data = data
+        self.log_prior = log_prior
+        self.log_lik = log_lik
+        self.generated = generated
 
-    def __post_init__(self) -> None:
-        params = tuple(self.params)
-        seen: set[str] = set()
-        slices: list[_ParamSlice] = []
-        offset = 0
-        for param in params:
-            if param.name in seen:
+        # Lay the parameters out one after another in φ.
+        slots = []
+        start = 0
+        for param in self.params:
+            if any(slot.name == param.name for slot in slots):
                 raise ValueError(f"Duplicate parameter name: {param.name!r}")
-            seen.add(param.name)
             shape = tuple(param.shape)
             if any(axis < 0 for axis in shape):
-                raise ValueError(f"Parameter {param.name!r} has negative shape entry: {shape}")
-            size = int(prod(shape))
-            slices.append(_ParamSlice(param.name, offset, offset + size, shape, param.constraint))
-            offset += size
-        object.__setattr__(self, "params", params)
-        object.__setattr__(self, "_slices", tuple(slices))
-        object.__setattr__(self, "dim", offset)
+                raise ValueError(f"Parameter {param.name!r} has a negative shape entry: {shape}")
+            stop = start + int(prod(shape))
+            slots.append(_Slot(param.name, start, stop, shape, param.constraint))
+            start = stop
+        self.slots = tuple(slots)
+        self.dim = start
+
+    def _check(self, phi: Array) -> Array:
+        phi = jnp.asarray(phi)
+        if phi.shape != (self.dim,):
+            raise ValueError(f"Expected phi shape ({self.dim},), got {phi.shape}.")
+        return phi
 
     def constrain(self, phi: Array) -> dict[str, Array]:
-        """Unpack unconstrained flat vector phi into constrained parameter arrays."""
-        phi_arr = jnp.asarray(phi)
-        if phi_arr.shape != (self.dim,):
-            raise ValueError(f"Expected phi shape ({self.dim},), got {phi_arr.shape}.")
+        """θ = constrain(φ), as a dict name -> array."""
+        phi = self._check(phi)
         return {
-            item.name: item.constraint.constrain(phi_arr[item.start : item.stop].reshape(item.shape))
-            for item in self._slices
+            slot.name: slot.constraint.constrain(phi[slot.start : slot.stop].reshape(slot.shape))
+            for slot in self.slots
         }
 
     def unconstrain(self, theta: Mapping[str, Array]) -> Array:
-        """Pack a mapping of constrained parameter arrays into flat unconstrained phi."""
+        """φ = unconstrain(θ), packed into one flat vector."""
         if self.dim == 0:
             return jnp.zeros((0,))
         parts = []
-        for item in self._slices:
-            val = jnp.asarray(theta[item.name])
-            if val.shape != item.shape:
+        for slot in self.slots:
+            value = jnp.asarray(theta[slot.name])
+            if value.shape != slot.shape:
                 raise ValueError(
-                    f"Parameter {item.name!r} expected shape {item.shape}, got {val.shape}."
+                    f"Parameter {slot.name!r} expected shape {slot.shape}, got {value.shape}."
                 )
-            parts.append(item.constraint.unconstrain(val).reshape(-1))
+            parts.append(slot.constraint.unconstrain(value).reshape(-1))
         return jnp.concatenate(parts, axis=0)
 
     def log_jac(self, phi: Array) -> Array:
-        """Sum the log absolute Jacobian determinant across all parameter constraints."""
-        phi_arr = jnp.asarray(phi)
-        if phi_arr.shape != (self.dim,):
-            raise ValueError(f"Expected phi shape ({self.dim},), got {phi_arr.shape}.")
-        total = jnp.zeros((), dtype=phi_arr.dtype)
-        for item in self._slices:
-            total = total + item.constraint.log_jac(
-                phi_arr[item.start : item.stop].reshape(item.shape)
+        """log|det ∂θ/∂φ|, summed over every parameter."""
+        phi = self._check(phi)
+        total = jnp.zeros((), dtype=phi.dtype)
+        for slot in self.slots:
+            total = total + slot.constraint.log_jac(
+                phi[slot.start : slot.stop].reshape(slot.shape)
             )
         return total
 
     def generate(self, phi: Array) -> Any:
-        """Evaluate generated quantities at unconstrained position phi."""
+        """Generated quantities generated(θ, data) at θ = constrain(φ)."""
         if self.generated is None:
             raise ValueError("Model has no generated callback.")
         return self.generated(self.constrain(phi), self.data)
 
     def to_target(self) -> Target:
-        """Compile the constrained model into an unconstrained Target with autodiff."""
+        """Target on φ with log π(φ) as above; derivatives by autodiff."""
 
         def logpdf(phi: Array) -> Array:
             theta = self.constrain(phi)
             return self.log_prior(theta) + self.log_lik(theta, self.data) + self.log_jac(phi)
 
-        return complete(Target(self.dim, logpdf))
+        return fill_derivatives(Target(self.dim, logpdf))

@@ -14,8 +14,8 @@ import benchmark_ess as bench
 from ess_diagnostics import diagnose, efficiency
 from lv_model import build_model, load_data, DEFAULT_DATA
 from chmc import (
-    PhaseState,
-    SeparableSystem,
+    QP,
+    Hamiltonian,
     Target,
     build_integrator,
     build_kernel,
@@ -69,50 +69,50 @@ def test_timing_objective_includes_requested_costs():
 @pytest.mark.parametrize('dtype', [jnp.float32, jnp.float64])
 def test_aa_matches_exact_quadratic_avf_step(dtype):
     with jax.enable_x64(dtype == jnp.float64):
-        initial = PhaseState(
+        initial = QP(
             jnp.array([0.7, -0.2], dtype=dtype),
             jnp.array([0.3, 0.8], dtype=dtype),
         )
-        system = SeparableSystem.from_target(gaussian(dim=2))
+        HH = Hamiltonian.from_target(gaussian(dim=2))
         config = config_for('AA', tau=0.1, horizon=0.1, n_steps=1,
                             aa_hist=2, n_pts=2, max_iter=30, tol=1e-6)
-        result, info = jax.jit(build_integrator(system, config))(initial)
+        result, info = jax.jit(build_integrator(HH, config))(initial)
         assert bool(info.all_converged)
         J = np.block([[np.zeros((2, 2)), np.eye(2)], [-np.eye(2), np.zeros((2, 2))]])
         init_vec = np.asarray(jnp.concatenate(initial))
         exact = np.linalg.solve(np.eye(4) - 0.05 * J, (np.eye(4) + 0.05 * J) @ init_vec)
         np.testing.assert_allclose(jnp.concatenate(result), exact, atol=2e-6)
-        assert abs(float(system.energy(result) - system.energy(initial))) < 2e-6
+        assert abs(float(HH(result) - HH(initial))) < 2e-6
 
 
 @pytest.mark.parametrize('method', ['LF', 'AA'])
 def test_kernel_uses_distinct_momentum_and_acceptance_keys(method):
-    system = SeparableSystem.from_target(gaussian(dim=2))
+    HH = Hamiltonian.from_target(gaussian(dim=2))
     config = config_for(method, tau=0.2, horizon=0.2, n_steps=1,
                         aa_hist=2, n_pts=2, max_iter=20, tol=1e-5)
-    initial = init_chain(system, jnp.array([0.5, -0.1], dtype=jnp.float32))
+    initial = init_chain(HH, jnp.array([0.5, -0.1], dtype=jnp.float32))
     key = jr.key(12)
     ak, pk = jr.split(key)
-    start = PhaseState(initial.state.pos, jr.normal(pk, initial.state.pos.shape, dtype=jnp.float32))
-    proposed, _ = build_integrator(system, config)(start)
-    delta_h = system.energy(proposed) - system.energy(start)
-    accept = bool(jnp.log(jr.uniform(ak, dtype=jnp.float32)) <= jnp.minimum(0.0, -delta_h))
-    carry, record = jax.jit(build_kernel(system, config))(initial, key)
+    start = QP(initial.qp.qq, jr.normal(pk, initial.qp.qq.shape, dtype=jnp.float32))
+    proposed, _ = build_integrator(HH, config)(start)
+    delta_H = HH(proposed) - HH(start)
+    accept = bool(jnp.log(jr.uniform(ak, dtype=jnp.float32)) <= jnp.minimum(0.0, -delta_H))
+    carry, record = jax.jit(build_kernel(HH, config))(initial, key)
     assert bool(record.accepted) == accept and bool(record.finite)
-    np.testing.assert_allclose(record.delta_h, delta_h, atol=1e-6)
+    np.testing.assert_allclose(record.delta_H, delta_H, atol=1e-6)
     expected = proposed if accept else start
-    np.testing.assert_allclose(carry.state.pos, expected.pos, atol=1e-6)
-    np.testing.assert_allclose(carry.state.mom, expected.mom, atol=1e-6)
+    np.testing.assert_allclose(carry.qp.qq, expected.qq, atol=1e-6)
+    np.testing.assert_allclose(carry.qp.pp, expected.pp, atol=1e-6)
 
 
 def test_nonfinite_proposal_is_rejected():
-    target = Target(1, lambda pos: jnp.where(jnp.all(jnp.abs(pos) < 1), -0.5 * jnp.sum(pos**2), jnp.nan))
-    system = SeparableSystem.from_target(target)
-    initial = init_chain(system, jnp.array([0.5], dtype=jnp.float32))
+    target = Target(1, lambda qq: jnp.where(jnp.all(jnp.abs(qq) < 1), -0.5 * jnp.sum(qq**2), jnp.nan))
+    HH = Hamiltonian.from_target(target)
+    initial = init_chain(HH, jnp.array([0.5], dtype=jnp.float32))
     config = config_for('LF', tau=10.0, horizon=10.0, n_steps=1)
-    carry, record = jax.jit(build_kernel(system, config))(initial, jr.key(1))
+    carry, record = jax.jit(build_kernel(HH, config))(initial, jr.key(1))
     assert not bool(record.accepted) and not bool(record.finite)
-    np.testing.assert_array_equal(carry.state.pos, initial.state.pos)
+    np.testing.assert_array_equal(carry.qp.qq, initial.qp.qq)
 
 
 def test_grid_preserves_actual_T_equals_N_tau():

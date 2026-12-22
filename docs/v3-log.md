@@ -162,3 +162,36 @@ Tested versions: `jax 0.10.1`, `jaxlib 0.10.1`, `diffrax 0.7.2`, `numpy 2.4.6`, 
 - `python -m pytest scripts/lotka_volterra/benchmark_tests -q`: 16 passed, 1 pre-existing failure (`test_verlet_matches_tsit5_with_second_order_convergence`: `0.035566 < 0.02`; `lv_model.py` and `hudson-bay-lynx-hare.csv` are unchanged from `c94e502`; threshold not weakened).
 - `git diff tests/data/`: empty (all 5 golden fixtures untouched).
 - `docs/v3plan.md` and `docs/packaging_plan.md` intentionally preserved as unstaged working-tree edits.
+
+### Restyle to the user's notation (Claude, 2026-12-19)
+
+The user found the Milestone 1 package hard to read and maintain, and asked for their own
+notation: one-letter math symbols doubled (`qq`, `pp`, `UU`, `KK`, `HH`), function names written
+like the math (`gradU`, `gradK`, `hvpU`), equations in docstrings, their module header block, a
+simpler structure, and nothing named `sys`. ASCII identifiers and `build_*`/`init_*` factories
+stay. The style section of `docs/v3plan.md` now states these rules.
+
+| Before | After |
+| --- | --- |
+| `PhaseState(pos, mom)` | `QP(qq, pp)` |
+| `SeparableSystem` (`pot`, `grad_pot`, `hvp_pot`, `hess_diag_pot`, `kinetic`, `energy`), argument `sys` | `Hamiltonian` (`UU`, `gradU`, `hvpU`, `diag_hessU`, `KK`, `gradK`; `HH(qp)` is the energy), argument `HH`, in `hamiltonian.py` with the `Mass` pytrees |
+| `mass.mv`, `inv_mv`, `sqrt_mv`, `diag_vec` | `mass.dot`, `inv_dot`, `sqrt_dot`, `diag_M` |
+| `ChainCarry(state, pot)`, `IntegInfo` | `ChainState(qp, U0)`, `IntegratorInfo` |
+| `SampleRecord.state`, `.delta_h` | `SampleRecord.qp`, `.delta_H` |
+| `Target.hess_diag`, `complete`, `gaussian(prec_mv=)` | `Target.diag_hess`, `fill_derivatives`, `gaussian(prec_dot=)` |
+| `gauss_legendre01`, `avf_matvec` | `gauss_legendre` (returns `ti, wi`), `avf_jac` |
+| `avf_step(sys, state, tau, mass, solver_fn, nodes, weights, ...)` | `avf_step(HH, qp, tau, config)`; a `mass` passed to `integrate` replaces `HH.mass` for that call |
+| `_AvfSolver`, `get_solver`, `_iterate` with update callbacks, `(value, norm, force)` evaluators; `fpi`/`anderson`/`newton_krylov`/`newton_dense` on `fp_fn`/`res_fn` | `fpi`, `anderson`, `newton(linsolve='cg'/'gmres'/'dense')`, each one `while_loop` over a named `Iterate(xx, GG, RR, resid_norm, extra)` built by the caller's `at(xx)` |
+| frozen-dataclass `Model` set up through `object.__setattr__` | plain class |
+
+Numerics: every arithmetic expression and its evaluation order is kept, including the drift
+predictor, the reuse of ḡ from the solver's last iterate, the key split order, the Anderson ridge
+and Gram solve, and the RK4 substep rule. On-disk `.npz` keys and metadata are unchanged (`q`,
+`p`, `deltaHs`, `end_qp`, `end_pot`, `T`, `N`, ...), so saved blocks still resume.
+
+Updated callers: `tests/test_v3.py` (every assertion and tolerance unchanged), the six
+timed-blocks runners, `benchmark_ess.py` and its tests, `CLAUDE.md`, `docs/packaging_plan.md`
+and `docs/v3plan.md`.
+
+Verification: all edited files parse. The JAX test suites have not been run yet; they need the
+user's permission.

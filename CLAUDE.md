@@ -24,16 +24,19 @@ Ask before running JAX tests or experiments: they compile JAX code and can be sl
 
 Core `chmc` uses a standalone PyPA `src/` layout installed editable (`import chmc` works from any directory with zero `sys.path` mutations). Core depends only on `jax`, `numpy`, and `scipy` (`diffrax` is imported lazily by `chmc.ode` for `method="tsit5"`).
 
-- `src/chmc/datatypes.py`: Two-leaf `PhaseState(pos, mom)`, `SolveInfo`, `IntegInfo`, `DebugInfo`, `ChainCarry(state, pot)`, `SampleRecord`, `IntegratorConfig`, `METHODS`, `config_for`, and `build_configs(taus, horizons, **kw)`.
-- `src/chmc/solver.py`: Flat-vector solvers (`fpi`, `anderson`, `newton_krylov`, `newton_dense`, `get_solver`) using `jax.lax.while_loop` with terminal residual checks (no `jaxopt`).
-- `src/chmc/target.py`: `Target`, `complete`, and the 6 benchmark families (`gaussian`, `p_gauss`, `p_chi`, `funnel`, `gmm`, `banana`, plus `tridiag_prec` and `max_tau`).
-- `src/chmc/integrator.py`: Dynamic-ready `Mass` pytrees (`IdentityMass`, `DiagMass`, `DenseMass`), `SeparableSystem`, `gauss_legendre01`, `avf_gbar`, `avf_matvec`, Schur-reduced `avf_logdet`, `leapfrog_step`, `avf_step`, and `build_integrator`.
-- `src/chmc/sampler.py`: `draw_momentum`, `accept_reject`, `init_chain`, `build_kernel` (caches `pot = U(pos)` across transitions, uniform `delta_h = H_prop - H_init`, finite and `reject_unconverged` guards), `sample`, and `extract_*`.
+- `src/chmc/datatypes.py`: Two-leaf `QP(qq, pp)`, `SolveInfo`, `IntegratorInfo`, `DebugInfo`, `ChainState(qp, U0)`, `SampleRecord`, `IntegratorConfig`, `METHODS`, `config_for`, and `build_configs(taus, horizons, **kw)`.
+- `src/chmc/target.py`: `Target` (`logpdf`, `grad`, `hvp`, `diag_hess`, ...), `fill_derivatives`, and the 6 benchmark families (`gaussian`, `p_gauss`, `p_chi`, `funnel`, `gmm`, `banana`, plus `tridiag_prec` and `max_tau`).
+- `src/chmc/hamiltonian.py`: Mass pytrees (`IdentityMass`, `DiagMass`, `DenseMass`, with `dot`, `inv_dot`, `sqrt_dot`, `diag_M`) and `Hamiltonian` (`UU`, `gradU`, `hvpU`, `diag_hessU`, `mass`; methods `KK` and `gradK`; `HH(qp)` is the total energy; built with `Hamiltonian.from_target`).
+- `src/chmc/solver.py`: `fpi`, `anderson` and `newton` (CG, GMRES or dense), each one `jax.lax.while_loop` over an `Iterate`. The caller's `at(xx)` computes what the solver needs at `xx`, and the final iterate carries it back (no `jaxopt`).
+- `src/chmc/integrator.py`: `gauss_legendre`, `avf_gbar`, `avf_jac`, Schur-reduced `avf_logdet`, `leapfrog_step`, `avf_step`, and `build_integrator`.
+- `src/chmc/sampler.py`: `draw_momentum`, `accept_reject`, `init_chain`, `build_kernel` (caches `U0 = U(qq)` across transitions, `delta_H = H(proposal) - H(start)`, finite and `reject_unconverged` guards), `sample`, and `extract_*`.
 - `src/chmc/ode.py`: `ODE(rhs, n_states)` and `solve` (static-substep `rk4` and `DirectAdjoint` Diffrax `tsit5`).
 - `src/chmc/model.py`: `real`, `positive`, `interval`, `Param`, and `Model` compiling to `Target`.
 - `src/chmc/metrics.py`: Pure array metrics (`accept_rate`, `cov`, `cov_diag`, `masked_cov_diag`, `max_trace_diff`, `max_diff`, `w1_1d`, `build_sw1`, `build_sw1_prefix`).
 
 Method labels: `LF`, `FPI`, `AA`, `Newton` (`newton_cg`), `NewtonGMRES`, `NewtonDense`. Fixed plot colors: AA C0, LF C1, FPI C2, Newton C3.
+
+Code style: names follow the math, with one-letter symbols doubled (`qq`, `pp`, `vv`, `UU`, `KK`, `HH`, `GG`, `RR`) and function names written like the expression (`gradU`, `gradK`, `hvpU`, `diag_hessU`). Identifiers are ASCII (`tau`, `beta`, `delta_H`), and Greek letters and equations go in docstrings, which state the equation being implemented. Each module starts with the header block (Description / `USE THE CORRECT ENVIRONMENT:  HMC-Research` / Author / Created / Last Modified / Version). Never name anything `sys`. The style section of `docs/v3plan.md` has the full rules.
 
 ## Experiment scripts (`scripts/`)
 

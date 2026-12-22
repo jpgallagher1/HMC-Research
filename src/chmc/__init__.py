@@ -1,27 +1,37 @@
-"""Separable Hamiltonian Monte Carlo and conservative integrators."""
+"""
+Description:
+    chmc: Hamiltonian Monte Carlo with leapfrog proposals, and conservative HMC
+    (CHMC) with implicit AVF proposals solved by FPI, Anderson acceleration or Newton.
+    USE THE CORRECT ENVIRONMENT:  HMC-Research
+
+Author: John Gallagher
+Created: 2026-12-19
+Last Modified: 2026-12-19
+Version: 0.3.0
+"""
 
 from chmc.datatypes import (
     METHODS,
-    ChainCarry,
+    QP,
+    ChainState,
     DebugInfo,
-    IntegInfo,
     IntegratorConfig,
-    PhaseState,
+    IntegratorInfo,
     SampleRecord,
     SolveInfo,
     build_configs,
     config_for,
 )
-from chmc.integrator import (
+from chmc.hamiltonian import (
     DenseMass,
     DiagMass,
+    Hamiltonian,
     IdentityMass,
-    SeparableSystem,
-    build_integrator,
     dense_mass,
     diag_mass,
     identity_mass,
 )
+from chmc.integrator import build_integrator
 from chmc.model import Model, Param, interval, positive, real
 from chmc.ode import ODE, solve
 from chmc.sampler import (
@@ -32,35 +42,35 @@ from chmc.sampler import (
     init_chain,
     sample,
 )
-from chmc.target import Target, complete
+from chmc.target import Target, fill_derivatives
 
 __all__ = [
     "METHODS",
     "ODE",
-    "ChainCarry",
+    "QP",
+    "ChainState",
     "DebugInfo",
     "DenseMass",
     "DiagMass",
+    "Hamiltonian",
     "IdentityMass",
-    "IntegInfo",
     "IntegratorConfig",
+    "IntegratorInfo",
     "Model",
     "Param",
-    "PhaseState",
     "SampleRecord",
-    "SeparableSystem",
     "SolveInfo",
     "Target",
     "build_configs",
     "build_integrator",
     "build_kernel",
-    "complete",
     "config_for",
     "dense_mass",
     "diag_mass",
     "extract_energy",
     "extract_momenta",
     "extract_positions",
+    "fill_derivatives",
     "identity_mass",
     "init_chain",
     "interval",

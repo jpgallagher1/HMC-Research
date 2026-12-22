@@ -1,219 +1,174 @@
-"""Fixed-point and Newton solvers for flat vectors with terminal residual checks."""
+"""
+Description:
+    Nonlinear solvers for the implicit AVF step: fixed-point iteration (FPI),
+    Anderson acceleration (AA), and Newton's method with CG, GMRES or a dense solve.
+    USE THE CORRECT ENVIRONMENT:  HMC-Research
+
+    Each solver is one jax.lax.while_loop over Iterates. The caller supplies
+    at(xx), which evaluates everything the solver needs at xx, so the work done
+    there (the AVF step's ḡ) comes back with the final iterate.
+
+Author: John Gallagher
+Created: 2026-12-19
+Last Modified: 2026-12-19
+Version: 0.3.0
+"""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
 from jax import Array
 
-from chmc.datatypes import IntegratorConfig, SolveInfo
+from chmc.datatypes import SolveInfo
 
 
-VectorFn = Callable[[Array], Array]
-OperatorAt = Callable[[Array], VectorFn]
-Evaluator = Callable[[Array], tuple[Array, Array, Array]]
+class Iterate(NamedTuple):
+    """
+    A solver iterate xx and what the caller computed at it.
+        xx:         current guess
+        GG:         fixed-point map G(xx), for fpi and anderson (None for newton)
+        RR:         residual R(xx), zero at the solution, for newton (None otherwise)
+        resid_norm: stopping error at xx, compared with tol
+        extra:      anything else computed at xx that the caller wants back
+                    (the AVF step keeps ḡ here so the momentum update reuses it)
+    """
+
+    xx: Array
+    GG: Array | None
+    RR: Array | None
+    resid_norm: Array
+    extra: Any = None
 
 
-def _iterate(evaluate, update, x0, tol, max_iter, history=()):
-    """Evaluate once at x0 and once per update, retaining the final auxiliary value."""
-
-    def needs_update(carry):
-        count, _, (_, norm, _), _ = carry
-        return (count < max_iter) & jnp.isfinite(norm) & (norm > tol)
-
-    def advance(carry):
-        count, xt, (value, _, _), history = carry
-        xn, history = update(xt, value, count, history)
-        return count + 1, xn, evaluate(xn), history
-
-    initial = (jnp.int32(0), x0, evaluate(x0), history)
-    count, sol, (_, norm, aux), _ = jax.lax.while_loop(needs_update, advance, initial)
-    return sol, SolveInfo(count, norm, jnp.isfinite(norm) & (norm <= tol)), aux
+def _not_done(n_iter, it: Iterate, tol, max_iter) -> Array:
+    """Keep going while the error is finite and above tol and updates remain."""
+    return (n_iter < max_iter) & jnp.isfinite(it.resid_norm) & (it.resid_norm > tol)
 
 
-def _picard(xt, mapped, count, history):
-    """Use the latest map value as the next iterate."""
-    return mapped, history
+def _solve_info(n_iter, it: Iterate, tol) -> SolveInfo:
+    return SolveInfo(n_iter, it.resid_norm, jnp.isfinite(it.resid_norm) & (it.resid_norm <= tol))
 
 
-def _anderson(evaluate, x0, aa_hist, aa_beta, tol, max_iter, reg=1e-10):
-    """Minimize the regularized residual over affine combinations of recent iterates."""
-    if aa_hist < 1:
-        raise ValueError("aa_hist must be positive")
-    zeros = jnp.zeros((aa_hist, x0.size), dtype=x0.dtype)
+def fpi(
+    at: Callable[[Array], Iterate], xx0: Array, tol: float, max_iter: int
+) -> tuple[Iterate, SolveInfo]:
+    """
+    Fixed-point iteration
+        x_{k+1} = G(x_k)
+    Stops when the error at x_k is <= tol or not finite, or after max_iter updates.
+    Returns the last iterate, so info.resid_norm is the true error at the returned xx.
+    """
 
-    def update(xt, mapped, count, history):
-        candidates, residuals = history
-        slot = count % aa_hist
-        candidates = candidates.at[slot].set((1.0 - aa_beta) * xt + aa_beta * mapped)
-        residuals = residuals.at[slot].set(mapped - xt)
-        active = (jnp.arange(aa_hist) <= count).astype(xt.dtype)
+    def cond(carry):
+        n_iter, it = carry
+        return _not_done(n_iter, it, tol, max_iter)
 
-        # Unfilled rows stay zero. Keep the ridge visible even in float32.
-        gram = residuals @ residuals.T
-        floor = aa_hist * jnp.finfo(xt.dtype).eps * jnp.max(jnp.diag(gram))
-        ridge = jnp.maximum(reg, floor)
-        system = gram + ridge * jnp.eye(aa_hist, dtype=xt.dtype)
-        coeff = jsp.linalg.solve(system, active, assume_a="pos")
-        weights = coeff / jnp.sum(coeff)
-        return weights @ candidates, (candidates, residuals)
+    def body(carry):
+        n_iter, it = carry
+        return n_iter + 1, at(it.GG)
 
-    return _iterate(evaluate, update, x0, tol, max_iter, (zeros, zeros))
-
-
-def _newton(
-    evaluate,
-    matvec_at,
-    x0,
-    tol,
-    max_iter,
-    linsolve,
-    lin_tol=None,
-    lin_max_iter=None,
-    precond_at=None,
-):
-    """Solve the current linearization for a correction at each nonlinear update."""
-
-    def update(xt, res, count, history):
-        matvec = matvec_at(xt)
-        if linsolve == "dense":
-            jac = jax.vmap(matvec)(jnp.eye(xt.size, dtype=xt.dtype))
-            dx = jsp.linalg.solve(jac, res, assume_a="sym")
-        else:
-            precond = None if precond_at is None else precond_at(xt)
-            if linsolve == "cg":
-                dx, _ = jsp.sparse.linalg.cg(
-                    matvec, res, tol=lin_tol, maxiter=lin_max_iter, M=precond
-                )
-            else:
-                dx, _ = jsp.sparse.linalg.gmres(
-                    matvec,
-                    res,
-                    tol=lin_tol,
-                    maxiter=lin_max_iter,
-                    M=precond,
-                    solve_method="incremental",
-                )
-        return xt - dx, history
-
-    return _iterate(evaluate, update, x0, tol, max_iter)
-
-
-def _map_evaluator(fp_fn):
-    def evaluate(xt):
-        mapped = fp_fn(xt)
-        return mapped, jnp.linalg.norm(mapped - xt), None
-
-    return evaluate
-
-
-def _residual_evaluator(res_fn):
-    def evaluate(xt):
-        res = res_fn(xt)
-        return res, jnp.linalg.norm(res), None
-
-    return evaluate
-
-
-def fpi(fp_fn: VectorFn, x0: Array, tol: float, max_iter: int) -> tuple[Array, SolveInfo]:
-    """Iterate a fixed-point map until the Euclidean norm of fp_fn(xt) - xt meets tol."""
-    return _iterate(_map_evaluator(fp_fn), _picard, x0, tol, max_iter)[:2]
+    n_iter, it = jax.lax.while_loop(cond, body, (jnp.int32(0), at(xx0)))
+    return it, _solve_info(n_iter, it, tol)
 
 
 def anderson(
-    fp_fn: VectorFn,
-    x0: Array,
+    at: Callable[[Array], Iterate],
+    xx0: Array,
     aa_hist: int,
     aa_beta: float,
     tol: float,
     max_iter: int,
     reg: float = 1e-10,
-) -> tuple[Array, SolveInfo]:
-    """Apply damped Anderson mixing with a static history of aa_hist residuals."""
-    return _anderson(_map_evaluator(fp_fn), x0, aa_hist, aa_beta, tol, max_iter, reg)[:2]
+) -> tuple[Iterate, SolveInfo]:
+    """
+    Anderson acceleration of x ← G(x) over the last m = aa_hist iterates:
+        f_i     = G(x_i) - x_i
+        α       = argmin ‖Σ_i α_i f_i‖   subject to Σ_i α_i = 1
+        x_{k+1} = Σ_i α_i ((1 - β) x_i + β G(x_i))
+    α = c / Σc where (FᵀF + λI) c = 1 over the filled history slots; the ridge
+    λ = max(reg, m ε max diag(FᵀF)) stays visible in float32.
+    Stopping rule and return value as in fpi.
+    """
+    if aa_hist < 1:
+        raise ValueError("aa_hist must be positive")
+    empty = jnp.zeros((aa_hist, xx0.size), dtype=xx0.dtype)  # (m, dim)
+
+    def cond(carry):
+        n_iter, it, _, _ = carry
+        return _not_done(n_iter, it, tol, max_iter)
+
+    def body(carry):
+        n_iter, it, mixes, ff = carry
+        dtype = it.xx.dtype
+        slot = n_iter % aa_hist  # overwrite the oldest entry
+        mixes = mixes.at[slot].set((1.0 - aa_beta) * it.xx + aa_beta * it.GG)
+        ff = ff.at[slot].set(it.GG - it.xx)
+        filled = (jnp.arange(aa_hist) <= n_iter).astype(dtype)  # empty rows of ff stay zero
+
+        gram = ff @ ff.T  # FᵀF, (m, m)
+        ridge = jnp.maximum(reg, aa_hist * jnp.finfo(dtype).eps * jnp.max(jnp.diag(gram)))
+        cc = jsp.linalg.solve(gram + ridge * jnp.eye(aa_hist, dtype=dtype), filled, assume_a="pos")
+        alpha = cc / jnp.sum(cc)
+        return n_iter + 1, at(alpha @ mixes), mixes, ff
+
+    n_iter, it, _, _ = jax.lax.while_loop(cond, body, (jnp.int32(0), at(xx0), empty, empty))
+    return it, _solve_info(n_iter, it, tol)
 
 
-def newton_krylov(
-    res_fn: VectorFn,
-    matvec_at: OperatorAt,
-    x0: Array,
+def newton(
+    at: Callable[[Array], Iterate],
+    jac_at: Callable[[Array], Callable[[Array], Array]],
+    xx0: Array,
     tol: float,
     max_iter: int,
     linsolve: str = "cg",
     lin_tol: float = 1e-8,
     lin_max_iter: int = 50,
-    precond_at: OperatorAt | None = None,
-) -> tuple[Array, SolveInfo]:
-    """Use CG for SPD Jacobians or GMRES for indefinite ones, stopping on ||res_fn||.
-
-    lin_max_iter bounds CG iterations or GMRES restart cycles.
+    precond_at: Callable[[Array], Callable[[Array], Array]] | None = None,
+) -> tuple[Iterate, SolveInfo]:
     """
-    if linsolve not in ("cg", "gmres"):
-        raise ValueError("linsolve must be 'cg' or 'gmres'")
-    return _newton(
-        _residual_evaluator(res_fn),
-        matvec_at,
-        x0,
-        tol,
-        max_iter,
-        linsolve,
-        lin_tol,
-        lin_max_iter,
-        precond_at,
-    )[:2]
+    Newton's method on R(x) = 0 with a symmetric Jacobian J:
+        solve J(x_k) dx = R(x_k),    x_{k+1} = x_k - dx
+    jac_at(xx) is the matvec vv ↦ J(xx) vv. The linear solve uses linsolve:
+        'cg'     conjugate gradients, for J symmetric positive definite
+        'gmres'  restarted GMRES, for J symmetric indefinite
+        'dense'  J built column by column and solved directly (small dim)
+    lin_tol and lin_max_iter bound CG iterations or GMRES restarts, and
+    precond_at(xx) is an optional preconditioner vv ↦ P⁻¹ vv for both.
+    Stopping rule and return value as in fpi.
+    """
+    if linsolve not in ("cg", "gmres", "dense"):
+        raise ValueError("linsolve must be 'cg', 'gmres' or 'dense'")
 
+    def cond(carry):
+        n_iter, it = carry
+        return _not_done(n_iter, it, tol, max_iter)
 
-def newton_dense(
-    res_fn: VectorFn, matvec_at: OperatorAt, x0: Array, tol: float, max_iter: int
-) -> tuple[Array, SolveInfo]:
-    """Apply Newton updates with the symmetric Jacobian assembled from basis products."""
-    return _newton(_residual_evaluator(res_fn), matvec_at, x0, tol, max_iter, "dense")[:2]
+    def body(carry):
+        n_iter, it = carry
+        jac = jac_at(it.xx)
+        if linsolve == "dense":
+            JJ = jax.vmap(jac)(jnp.eye(it.xx.size, dtype=it.xx.dtype))  # rows J e_i = J, symmetric
+            dx = jsp.linalg.solve(JJ, it.RR, assume_a="sym")
+        else:
+            precond = None if precond_at is None else precond_at(it.xx)
+            if linsolve == "cg":
+                dx, _ = jsp.sparse.linalg.cg(
+                    jac, it.RR, tol=lin_tol, maxiter=lin_max_iter, M=precond
+                )
+            else:
+                dx, _ = jsp.sparse.linalg.gmres(
+                    jac,
+                    it.RR,
+                    tol=lin_tol,
+                    maxiter=lin_max_iter,
+                    M=precond,
+                    solve_method="incremental",
+                )
+        return n_iter + 1, at(it.xx - dx)
 
-
-@dataclass(frozen=True)
-class _AvfSolver:
-    """Static AVF dispatch with a shared evaluator and final gradient contract."""
-
-    config: IntegratorConfig
-
-    @property
-    def uses_fixed_point(self) -> bool:
-        """Whether the evaluator should return a map value instead of a Newton residual."""
-        return self.config.solver in ("fpi", "aa")
-
-    def __call__(
-        self,
-        evaluate: Evaluator,
-        matvec_at: OperatorAt,
-        x0: Array,
-        precond_at: OperatorAt | None = None,
-    ) -> tuple[Array, SolveInfo, Array]:
-        """Return the final position, solve diagnostics and averaged gradient."""
-        config = self.config
-        method = config.solver
-        if method == "fpi":
-            return _iterate(evaluate, _picard, x0, config.tol, config.max_iter)
-        if method == "aa":
-            return _anderson(
-                evaluate, x0, config.aa_hist, config.aa_beta, config.tol, config.max_iter
-            )
-        return _newton(
-            evaluate,
-            matvec_at,
-            x0,
-            config.tol,
-            config.max_iter,
-            method.removeprefix("newton_"),
-            config.lin_tol,
-            config.lin_max_iter,
-            precond_at,
-        )
-
-
-def get_solver(config: IntegratorConfig) -> _AvfSolver:
-    """Bind an AVF solver whose evaluator supplies (map or residual, norm, gbar)."""
-    if config.solver not in ("fpi", "aa", "newton_cg", "newton_gmres", "newton_dense"):
-        raise ValueError(f"Unknown AVF solver {config.solver!r}")
-    return _AvfSolver(config)
+    n_iter, it = jax.lax.while_loop(cond, body, (jnp.int32(0), at(xx0)))
+    return it, _solve_info(n_iter, it, tol)
